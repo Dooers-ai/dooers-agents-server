@@ -194,3 +194,44 @@ async def test_connectors_search_returns_ranked_items(svc, turn):
 def test_toolset_without_search_is_unchanged():
     ts = ToolSet(MANY[:2])
     assert ts.specs == MANY[:2] and ts.names == [MANY[0]["name"], MANY[1]["name"]] and not ts.searching
+
+
+async def test_each_search_shows_a_card_in_the_chat(svc, turn):
+    svc.list.return_value = {"tools": MANY}
+    svc.search.return_value = {"tools": [MANY[2]], "semantic": True, "suggestions": []}
+    ts = await connectors.tools()
+    await ts.run({"id": "s1", "type": "function", "function": {"name": "search_tools", "arguments": '{"query": "pedidos"}'}})
+    cards = [(e.send_type, e.data.get("name"), e.data.get("display_name")) for e in turn.emitted]
+    assert cards == [("tool_call", "search_tools", "Buscar ferramentas"), ("tool_result", "search_tools", "Buscar ferramentas")]
+    assert turn.emitted[0].data["args"] == {"query": "pedidos"}
+    assert turn.emitted[0].data["id"] == turn.emitted[1].data["id"] == "s1"
+    assert turn.emitted[1].data["result"]["content"] == {"tools": ["svc0__tool_2"]}
+
+
+async def test_services_not_available_yet_reach_the_model_with_where_to_fix(svc, turn):
+    svc.list.return_value = {"tools": MANY}
+    azure = {
+        "type": "azure_devops",
+        "name": "Azure DevOps",
+        "description": "Repos e pipelines.",
+        "status": "not_connected",
+        "url": "https://app.test/organization/o1/settings?tab=connectors",
+    }
+    svc.search.return_value = {"tools": [], "semantic": True, "suggestions": [azure, {"name": "x", "status": "weird"}]}
+    ts = await connectors.tools()
+    out = await ts.run(("search_tools", {"query": "repos do azure devops"}))
+    assert out["status"] == "ok"
+    assert out["content"] == {"tools": [], "not_available_yet": [azure]}
+    assert "admin" in out["message"] and "não existem" in out["message"]
+
+
+async def test_a_broken_emitter_never_breaks_the_search(svc, turn):
+    async def broken(event):
+        raise RuntimeError("socket closed")
+
+    object.__setattr__(turn.ctx, "emit", broken)
+    svc.list.return_value = {"tools": MANY}
+    svc.search.return_value = {"tools": [MANY[0]], "semantic": True}
+    ts = await connectors.tools()
+    out = await ts.run(("search_tools", {"query": "x"}))
+    assert out["status"] == "ok" and out["content"]["tools"][0]["name"] == "svc0__tool_0"
