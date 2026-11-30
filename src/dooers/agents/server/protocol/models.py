@@ -376,6 +376,19 @@ def deserialize_s2c_part(data: dict) -> WireS2C_ContentPart:
     return cls(**data)
 
 
+class ChatConnectors(BaseModel):
+    """Which of the agent's connectors the person turned off or called for this conversation.
+
+    Slugs of the organization's connectors (``google_agenda``, ``gmail``). The client sends the
+    conversation's switches on every turn; the server keeps no state. Unknown slugs are ignored.
+    """
+
+    #: Connectors the person turned off in this conversation: their tools are left out.
+    off: list[str] = []
+    #: Connectors the person called with ``@`` in this message: their tools are loaded (search mode).
+    use: list[str] = []
+
+
 class ChatContext(BaseModel):
     """Client-supplied per-turn execution hints (``event.create`` ``chat_context``).
 
@@ -392,6 +405,8 @@ class ChatContext(BaseModel):
     timezone: str | None = None
     #: BCP 47 UI locale (e.g. ``pt-BR``) — a hint for the answer language.
     locale: str | None = None
+    #: The person's connector switches for this conversation (applied by ``connectors.tools()``).
+    connectors: ChatConnectors | None = None
 
 
 class User(BaseModel):

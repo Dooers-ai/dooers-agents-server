@@ -5,6 +5,43 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.35.0] — 2026-11-30
+
+### Added
+
+- **The person's connector switches per conversation.** `ChatContext.connectors`
+  (`ChatConnectors(off=[...], use=[...])`, connector slugs) arrives on every message from the
+  web composer. `connectors.tools()` leaves out the tools of connectors turned `off` (a call to one
+  comes back `denied`), and in search mode shows the tools of connectors called with `@` (`use`)
+  right away, as if pinned. `connectors.search()` skips connectors turned off. The server keeps no
+  state: the client sends the conversation's switches every turn. Agents do nothing to get it.
+- `TurnContext.connectors_off` / `connectors_use`; `ChatConnectors` exported from
+  `dooers.agents.server`.
+
+## [0.34.0] — 2026-11-30
+
+### Added
+
+- **Connector tool search.** Above 30 connector tools, `connectors.tools()` no longer hands the model
+  every tool: it offers `search_tools` (ranked by the platform, by keyword and meaning, only among the
+  tools this agent may use) and `load_tools`. A loaded tool joins `ToolSet.specs` and stays loaded for
+  the rest of the thread (in this process). Call `openai()` / `anthropic()` / … on every model call:
+  the list changes. A tool called straight from the search results also runs (and gets loaded).
+- Each search shows a "Buscar ferramentas" card in the chat (query and tools found).
+- When nothing usable answers, `search_tools` returns `not_available_yet`: connectors of the
+  organization that match but this agent cannot use (`not_enabled`) or nobody added
+  (`not_connected`), with the connectors page URL, so the model says how to get them instead of
+  "it does not exist".
+- The tools this agent used most in the last 30 days (`recent_uses` in the list) start loaded.
+- `tools(search=None|True|False, pinned=[...])`: force the mode, and pin tools (or whole connectors by
+  slug) the model always sees.
+- `connectors.search(query, limit=8)`: the ranked tools without a model; `ToolSet.search()`,
+  `ToolSet.load()`, `ToolSet.all_specs`, `visible_tools`, `loaded`, `searching`.
+- `langchain()` / `openai_agents()` fix the tools when the agent is built: in search mode they get
+  `search_tools` (results with `input_schema`) and `call_tool(name, arguments)` instead of `load_tools`.
+
+Needs dooers-connector-service with `POST /v1/tools/search`; nothing changes below 30 tools.
+
 ## [0.33.0] — 2026-11-25
 
 ### Changed

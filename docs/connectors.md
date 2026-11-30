@@ -1,6 +1,6 @@
 # Conectores
 
-Guia para **criadores de agentes** que usam os conectores da organização (Google Agenda, GitHub) no handler.
+Guia para **criadores de agentes** que usam os conectores da organização (Google Agenda, Outlook, SharePoint, GitHub, VTEX, Kommo, os apps da organização…) no handler.
 
 A Dooers guarda as credenciais, aplica as permissões do Studio e executa as tools. O seu código recebe as tools no formato do framework e repassa a ela as chamadas do LLM. Nenhuma chave de provedor passa pelo agente.
 
@@ -31,9 +31,9 @@ async def agent_handler(incoming, send, memory, analytics, settings):
         {"role": "system", "content": "Você agenda consultas da clínica."},
         *await memory.get_history(limit=20, format="openai"),
     ]
-    extra = {"tools": tools.openai()} if tools.names else {}
-
     while True:
+        # A cada volta: com muitas tools, a lista muda quando o modelo carrega uma (veja "Muitas tools").
+        extra = {"tools": tools.openai()} if tools.names else {}
         completion = await openai.chat.completions.create(model="gpt-4.1", messages=messages, **extra)
         message = completion.choices[0].message
         if not message.tool_calls:
@@ -91,6 +91,49 @@ Precisa de `pip install langchain-core`. Cada `StructuredTool` usa o JSON Schema
 | Qualquer um | `tools.specs` | a tupla `(nome, argumentos)`, ou `{"name", "arguments"}` com os argumentos em string JSON (o `function_call` antigo da OpenAI) | o dicionário de resultado |
 
 Para filtrar, use `connectors.tools(only=["agenda_recepcao"], read_only=True)`. O nome de cada tool para o LLM é `{conector}__{tool}`, por exemplo `agenda_recepcao__create_event`.
+
+## Muitas tools: busca (0.34.0+)
+
+Acima de 30 tools, `connectors.tools()` liga o **modo de busca**. O modelo não recebe todas as tools, que encheriam o
+contexto e o fariam errar a escolha. Ele recebe duas:
+
+- `search_tools(query)`: a plataforma procura, por palavra e por sentido, **só entre as tools que este agente pode
+  usar agora**, e devolve as melhores (nome, título, descrição curta, se pede aprovação). A descrição dela já lista
+  os serviços conectados, para o modelo saber o que existe.
+- `load_tools(names)`: carrega as escolhidas (ou todas de um serviço, pelo slug). A partir daí elas vêm em
+  `tools.openai()` com o schema completo e ficam carregadas até o fim da conversa.
+
+Já começam carregadas as tools que este agente mais usou nos últimos 30 dias e as que você fixar:
+
+```python
+tools = await connectors.tools(pinned=["agenda_recepcao"])  # um slug fixa todas as tools do conector
+```
+
+- O seu loop não muda, só peça `tools.openai()` (ou o formato do seu provedor) **a cada chamada do modelo**, como no
+  exemplo mínimo. `tools.run(call)` trata `search_tools` e `load_tools` sozinho.
+- Cada busca aparece no chat como um card "Buscar ferramentas", com o que foi procurado e o que achou.
+- Quando nada liberado responde, o resultado traz `not_available_yet`: conectores da organização que responderiam
+  mas que este agente ainda não usa (`not_enabled`) ou que ninguém adicionou (`not_connected`), com o link da tela
+  de conectores. O modelo explica como conseguir, em vez de dizer que não existe.
+- `tools.names` tem todas as tools que `run` aceita, carregadas ou não, e as duas de busca. Uma tool chamada direto
+  dos resultados da busca também roda e fica carregada.
+- `search=True` liga a busca com qualquer número de tools; `search=False` desliga (todas vão ao modelo).
+- Fixe só o essencial: cada tool visível ocupa contexto. Carregadas há mais tempo saem depois de 30.
+- O que a conversa carregou fica guardado neste processo, por conversa. Se o agente roda em várias instâncias, a
+  outra instância começa só com as fixadas e as mais usadas, e o modelo busca de novo.
+- `langchain()` e `openai_agents()` fixam as tools quando o agente é montado. No modo de busca eles recebem
+  `search_tools` (com o schema nos resultados) e `call_tool(name, arguments)` no lugar de `load_tools`.
+- Sem modelo: `await connectors.search("pedidos da loja", limit=5)` devolve as tools mais próximas, com `score`.
+
+## Escolhas da pessoa no chat (0.35.0+)
+
+No composer do chat web, a pessoa vê os conectores do agente e pode desligar algum só naquela conversa, ou chamar um com `@` numa mensagem. O app manda isso a cada mensagem em `chat_context.connectors` (`off` e `use`, com os slugs dos conectores), e `connectors.tools()` aplica sozinho:
+
+- conector em `off`: as tools dele saem da lista, e uma chamada a uma delas volta `denied`;
+- conector em `use`: no modo de busca, as tools dele já aparecem para o modelo nesta mensagem, como `pinned`;
+- `connectors.search()` também ignora os conectores em `off`.
+
+O handler não precisa fazer nada. Para ler as escolhas, use `incoming.context.chat_context.connectors` ou `current_turn().connectors_off` / `connectors_use`.
 
 ## `bind`: argumentos fixados no código
 

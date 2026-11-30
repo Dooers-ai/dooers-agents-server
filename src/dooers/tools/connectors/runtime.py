@@ -29,6 +29,10 @@ class TurnContext:
     #: Persists and broadcasts an event outside the handler's ``yield`` (same path as yielded events).
     #: After the turn ends it drops the event with a warning instead of raising.
     emit: Callable[[AgentEvent], Awaitable[None]] | None = field(repr=False)
+    #: Connector slugs the person turned off in this conversation (``chat_context.connectors.off``).
+    connectors_off: tuple[str, ...] = ()
+    #: Connector slugs the person called with ``@`` in this message (``chat_context.connectors.use``).
+    connectors_use: tuple[str, ...] = ()
 
 
 _current_turn: ContextVar[TurnContext | None] = ContextVar("dooers_connectors_turn", default=None)

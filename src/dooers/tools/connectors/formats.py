@@ -29,6 +29,10 @@ class ToolSpec(TypedDict, total=False):
     state: str
     status: str
     reason: str
+    #: Times this agent had the tool authorized in the last 30 days (absent when none).
+    recent_uses: int
+    #: Search results only: how well the tool answers the query (higher is better).
+    score: float
 
 
 def to_openai(spec: ToolSpec) -> dict[str, Any]:
