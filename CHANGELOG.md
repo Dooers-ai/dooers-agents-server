@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.34.0] — 2026-11-30
+
+### Added
+
+- **Connector tool search.** Above 30 connector tools, `connectors.tools()` no longer hands the model
+  every tool: it offers `search_tools` (ranked by the platform, by keyword and meaning, only among the
+  tools this agent may use) and `load_tools`. A loaded tool joins `ToolSet.specs` and stays loaded for
+  the rest of the thread (in this process). Call `openai()` / `anthropic()` / … on every model call:
+  the list changes. A tool called straight from the search results also runs (and gets loaded).
+- The tools this agent used most in the last 30 days (`recent_uses` in the list) start loaded.
+- `tools(search=None|True|False, pinned=[...])`: force the mode, and pin tools (or whole connectors by
+  slug) the model always sees.
+- `connectors.search(query, limit=8)`: the ranked tools without a model; `ToolSet.search()`,
+  `ToolSet.load()`, `ToolSet.all_specs`, `visible_tools`, `loaded`, `searching`.
+- `langchain()` / `openai_agents()` fix the tools when the agent is built: in search mode they get
+  `search_tools` (results with `input_schema`) and `call_tool(name, arguments)` instead of `load_tools`.
+
+Needs dooers-connector-service with `POST /v1/tools/search`; nothing changes below 30 tools.
+
 ## [0.33.0] — 2026-11-25
 
 ### Changed
