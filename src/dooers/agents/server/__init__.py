@@ -59,6 +59,7 @@ from dooers.agents.server.persistence.base import Persistence
 from dooers.agents.server.protocol.models import (
     Actor,
     AudioPart,
+    ChatConnectors,
     ChatContext,
     ContactPart,
     ContentPart,
@@ -121,6 +122,7 @@ __all__ = [
     "User",
     "WorkspaceQueueCatalog",
     "WorkspaceQueueMember",
+    "ChatConnectors",
     "ChatContext",
     "ContentPart",
     "TextPart",

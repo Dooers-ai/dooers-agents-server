@@ -534,7 +534,12 @@ async def tools(
         {"only": only, "read_only": read_only, "include_unavailable": False},
         on_behalf_of=on_behalf_of,
     )
-    specs = [item for item in _tool_items(body) if item.get("status") != "unavailable"]
+    off, use = _turn_switches()
+    specs = [
+        item
+        for item in _tool_items(body)
+        if item.get("status") != "unavailable" and _connector_slug(item) not in off
+    ]
     searching = len(specs) > SEARCH_THRESHOLD if search is None else search
     key = _thread_key()
     loaded: list[str] = []
@@ -551,12 +556,26 @@ async def tools(
         on_behalf_of=on_behalf_of,
         interaction_timeout=_timeouts(interaction_timeout),
         search=searching,
-        pinned=pinned,
+        # Connectors called with @ in this message: the model sees their tools right away.
+        pinned=[*(pinned or []), *(slug for slug in use if slug not in (pinned or []))],
         loaded=loaded,
         only=only,
         read_only=read_only,
         thread_key=key,
     )
+
+
+def _connector_slug(spec: dict[str, Any]) -> str:
+    return (spec.get("connector") or {}).get("slug") or str(spec.get("name", "")).partition("__")[0]
+
+
+def _turn_switches() -> tuple[frozenset[str], tuple[str, ...]]:
+    """The person's connector switches for this conversation: slugs turned off, slugs called with @."""
+    turn = current_turn()
+    if turn is None:
+        return frozenset(), ()
+    off = frozenset(turn.connectors_off)
+    return off, tuple(slug for slug in turn.connectors_use if slug not in off)
 
 
 async def search(
@@ -573,7 +592,8 @@ async def search(
         {"query": query, "limit": limit, "only": only, "read_only": read_only},
         on_behalf_of=on_behalf_of,
     )
-    return _tool_items(body)
+    off, _ = _turn_switches()
+    return [item for item in _tool_items(body) if _connector_slug(item) not in off]
 
 
 async def call(

@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.35.0] — 2026-11-30
+
+### Added
+
+- **The person's connector switches per conversation.** `ChatContext.connectors`
+  (`ChatConnectors(off=[...], use=[...])`, connector slugs) arrives on every message from the
+  web composer. `connectors.tools()` leaves out the tools of connectors turned `off` (a call to one
+  comes back `denied`), and in search mode shows the tools of connectors called with `@` (`use`)
+  right away, as if pinned. `connectors.search()` skips connectors turned off. The server keeps no
+  state: the client sends the conversation's switches every turn. Agents do nothing to get it.
+- `TurnContext.connectors_off` / `connectors_use`; `ChatConnectors` exported from
+  `dooers.agents.server`.
+
 ## [0.34.0] — 2026-11-30
 
 ### Added
