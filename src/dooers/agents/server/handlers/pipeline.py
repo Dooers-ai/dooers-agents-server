@@ -504,6 +504,7 @@ class HandlerPipeline:
                 presence_token=context.presence_token,
                 persistence=self._persistence,
                 emit=partial(self._emit, state=state),
+                **_chat_connectors(context.chat_context),
             )
         )
         active = state.active = self._register_active_run(thread_id, context.agent_id)
@@ -2308,3 +2309,15 @@ class HandlerPipeline:
             elif isinstance(part, DocumentPart):
                 fallback.append(f"[document: {part.filename or 'file'}]")
         return " ".join(fallback)
+
+
+def _chat_connectors(chat_context: ChatContext | None) -> dict[str, tuple[str, ...]]:
+    """``chat_context.connectors`` as the turn's ``connectors_off`` / ``connectors_use`` (clean slugs)."""
+    switches = chat_context.connectors if chat_context is not None else None
+    if switches is None:
+        return {}
+
+    def clean(slugs: list[str]) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(s.strip() for s in slugs if isinstance(s, str) and s.strip()))
+
+    return {"connectors_off": clean(switches.off), "connectors_use": clean(switches.use)}

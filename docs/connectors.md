@@ -125,6 +125,16 @@ tools = await connectors.tools(pinned=["agenda_recepcao"])  # um slug fixa todas
   `search_tools` (com o schema nos resultados) e `call_tool(name, arguments)` no lugar de `load_tools`.
 - Sem modelo: `await connectors.search("pedidos da loja", limit=5)` devolve as tools mais próximas, com `score`.
 
+## Escolhas da pessoa no chat (0.35.0+)
+
+No composer do chat web, a pessoa vê os conectores do agente e pode desligar algum só naquela conversa, ou chamar um com `@` numa mensagem. O app manda isso a cada mensagem em `chat_context.connectors` (`off` e `use`, com os slugs dos conectores), e `connectors.tools()` aplica sozinho:
+
+- conector em `off`: as tools dele saem da lista, e uma chamada a uma delas volta `denied`;
+- conector em `use`: no modo de busca, as tools dele já aparecem para o modelo nesta mensagem, como `pinned`;
+- `connectors.search()` também ignora os conectores em `off`.
+
+O handler não precisa fazer nada. Para ler as escolhas, use `incoming.context.chat_context.connectors` ou `current_turn().connectors_off` / `connectors_use`.
+
 ## `bind`: argumentos fixados no código
 
 ```python
