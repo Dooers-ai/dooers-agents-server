@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
+import uuid
 from collections import OrderedDict
 from collections.abc import Callable, Coroutine
 from typing import Any
@@ -26,7 +28,7 @@ from dooers.tools.connectors.errors import (
     InvalidArguments,
     PermissionDenied,
 )
-from dooers.tools.connectors.executor import execute
+from dooers.tools.connectors.executor import _emit, _send, execute
 from dooers.tools.connectors.formats import (
     ParsedCall,
     ToolSpec,
@@ -51,7 +53,10 @@ MAX_LOADED = 30
 PRELOAD_MOST_USED = 8
 #: Results ``search_tools`` returns when the model does not ask for a number.
 SEARCH_RESULTS = 8
+logger = logging.getLogger(__name__)
 SEARCH_TOOL = "search_tools"
+#: What the chat card of a search says.
+SEARCH_TITLE = "Buscar ferramentas"
 LOAD_TOOL = "load_tools"
 CALL_TOOL = "call_tool"
 _META = (SEARCH_TOOL, LOAD_TOOL, CALL_TOOL)
@@ -169,12 +174,15 @@ class ToolSet:
 
     async def search(self, query: str, limit: int = SEARCH_RESULTS) -> list[ToolSpec]:
         """The tools of this set that best answer ``query``, best first (with ``score``). Raises ``ConnectorError``."""
-        body = await ConnectorTransport().post(
+        body = await self._search_body(query, limit)
+        return [{**self._by_name[item["name"]], "score": item.get("score")} for item in _tool_items(body) if item["name"] in self._by_name]
+
+    async def _search_body(self, query: str, limit: int) -> dict[str, Any]:
+        return await ConnectorTransport().post(
             _SEARCH_PATH,
             {"query": query, "limit": limit, "only": self._only, "read_only": self._read_only},
             on_behalf_of=self._on_behalf_of,
         )
-        return [{**self._by_name[item["name"]], "score": item.get("score")} for item in _tool_items(body) if item["name"] in self._by_name]
 
     def bind(self, name: str, **values: Any) -> ToolSet:
         """A new ``ToolSet`` where ``name`` always gets ``values`` and the LLM no longer sees those arguments.
@@ -371,16 +379,39 @@ class ToolSet:
             return {"status": "invalid_arguments", "message": "query precisa descrever a ação em poucas palavras."}
         limit = args.get("limit")
         limit = min(max(limit, 1), 20) if isinstance(limit, int) and not isinstance(limit, bool) else SEARCH_RESULTS
+        query = query.strip()[:1000]
+        # The person sees that the agent looked for tools (and for what), like any other tool call.
+        call_id = parsed.call_id or f"call_{uuid.uuid4().hex}"
+        await _emit_quietly(_send.tool_call(name=SEARCH_TOOL, args={"query": query}, display_name=SEARCH_TITLE, id=call_id))
+        out = await self._search_for_model(query, limit)
+        content = out.get("content") or {}
+        shown = {"status": out["status"], "content": {"tools": [t["name"] for t in content.get("tools", [])]}, "truncated": False}
+        await _emit_quietly(_send.tool_result(name=SEARCH_TOOL, result=shown, args={"query": query}, display_name=SEARCH_TITLE, id=call_id))
+        return out
+
+    async def _search_for_model(self, query: str, limit: int) -> dict[str, Any]:
         try:
-            found_specs = await self.search(query.strip()[:1000], limit)
+            body = await self._search_body(query, limit)
         except ConnectorError as exc:
             return {"status": exc.status, "message": exc.message}
         visible = set(self.visible_tools)
-        tools = [_search_hit(spec, visible, with_schema=not self._can_load()) for spec in found_specs]
-        if not tools:
-            return {"status": "ok", "content": {"tools": []}, "message": "Nenhuma tool encontrada; tente outras palavras."}
-        message = "Carregue com load_tools as que for usar." if self._can_load() else "Use call_tool com o nome e os argumentos."
-        return {"status": "ok", "content": {"tools": tools}, "message": message}
+        found = [self._by_name[item["name"]] for item in _tool_items(body) if item["name"] in self._by_name]
+        tools = [_search_hit(spec, visible, with_schema=not self._can_load()) for spec in found]
+        suggestions = _suggestions(body)
+        content: dict[str, Any] = {"tools": tools}
+        if suggestions:
+            content["not_available_yet"] = suggestions
+        if tools:
+            message = "Carregue com load_tools as que for usar." if self._can_load() else "Use call_tool com o nome e os argumentos."
+        elif suggestions:
+            message = (
+                "Nenhuma tool liberada para isso agora. Os serviços em not_available_yet existem na plataforma: "
+                "diga à pessoa que um admin da organização pode adicioná-los (not_connected) ou liberá-los para "
+                "este agente (not_enabled) na tela de conectores (url), em vez de dizer que não existem."
+            )
+        else:
+            message = "Nenhuma tool encontrada; tente outras palavras."
+        return {"status": "ok", "content": content, "message": message}
 
     def _can_load(self) -> bool:
         return not self._static
@@ -440,6 +471,24 @@ def _search_hit(spec: ToolSpec, visible: set[str], *, with_schema: bool) -> dict
     if with_schema:
         hit["input_schema"] = spec.get("input_schema")
     return hit
+
+
+def _suggestions(body: Any) -> list[dict[str, Any]]:
+    """Connectors of the organization that answer the search but this agent cannot use yet (and where to fix it)."""
+    items = body.get("suggestions") if isinstance(body, dict) else None
+    out = []
+    for item in items if isinstance(items, list) else []:
+        if isinstance(item, dict) and item.get("status") in ("not_enabled", "not_connected") and item.get("name"):
+            out.append({key: item[key] for key in ("name", "type", "status", "url", "description") if item.get(key)})
+    return out
+
+
+async def _emit_quietly(event: Any) -> None:
+    """A card for the chat; never let the emitter break the search the model asked for."""
+    try:
+        await _emit(event)
+    except Exception:  # noqa: BLE001
+        logger.warning("connectors: could not emit the tool search card", exc_info=True)
 
 
 def _remember(key: tuple[str, str], names: list[str]) -> None:

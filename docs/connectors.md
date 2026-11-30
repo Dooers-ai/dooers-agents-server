@@ -111,6 +111,10 @@ tools = await connectors.tools(pinned=["agenda_recepcao"])  # um slug fixa todas
 
 - O seu loop não muda, só peça `tools.openai()` (ou o formato do seu provedor) **a cada chamada do modelo**, como no
   exemplo mínimo. `tools.run(call)` trata `search_tools` e `load_tools` sozinho.
+- Cada busca aparece no chat como um card "Buscar ferramentas", com o que foi procurado e o que achou.
+- Quando nada liberado responde, o resultado traz `not_available_yet`: conectores da organização que responderiam
+  mas que este agente ainda não usa (`not_enabled`) ou que ninguém adicionou (`not_connected`), com o link da tela
+  de conectores. O modelo explica como conseguir, em vez de dizer que não existe.
 - `tools.names` tem todas as tools que `run` aceita, carregadas ou não, e as duas de busca. Uma tool chamada direto
   dos resultados da busca também roda e fica carregada.
 - `search=True` liga a busca com qualquer número de tools; `search=False` desliga (todas vão ao modelo).

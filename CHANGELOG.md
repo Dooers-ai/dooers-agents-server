@@ -14,6 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tools this agent may use) and `load_tools`. A loaded tool joins `ToolSet.specs` and stays loaded for
   the rest of the thread (in this process). Call `openai()` / `anthropic()` / … on every model call:
   the list changes. A tool called straight from the search results also runs (and gets loaded).
+- Each search shows a "Buscar ferramentas" card in the chat (query and tools found).
+- When nothing usable answers, `search_tools` returns `not_available_yet`: connectors of the
+  organization that match but this agent cannot use (`not_enabled`) or nobody added
+  (`not_connected`), with the connectors page URL, so the model says how to get them instead of
+  "it does not exist".
 - The tools this agent used most in the last 30 days (`recent_uses` in the list) start loaded.
 - `tools(search=None|True|False, pinned=[...])`: force the mode, and pin tools (or whole connectors by
   slug) the model always sees.
