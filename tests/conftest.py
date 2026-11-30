@@ -65,6 +65,8 @@ def router_harness() -> RouterHarness:
     """A connected Router with a mock persistence; the real pipeline.setup runs,
     pipeline.execute is replaced by a recorder of the HandlerContext it receives."""
     persistence = AsyncMock()
+    # The broadcaster reads the thread to pick who may receive each frame; no thread, no delivery.
+    persistence.get_thread.return_value = None
     router = Router(
         persistence=persistence,
         handler=_noop_handler,
@@ -281,6 +283,7 @@ class FakeConnectorService:
 
     def __init__(self) -> None:
         self.list = ServiceEndpoint()
+        self.search = ServiceEndpoint()
         self.execute = ServiceEndpoint()
         self.wait = ServiceEndpoint()
         self.token: respx.Route | None = None
@@ -301,6 +304,7 @@ def svc(monkeypatch):
             return_value=httpx.Response(200, json={"success": True, "data": {"token": "sess-1", "expiresAt": "2030-01-01T00:10:00Z"}})
         )
         mock.post(f"{SERVICE_URL}/v1/tools/list").mock(side_effect=fake.list.respond)
+        mock.post(f"{SERVICE_URL}/v1/tools/search").mock(side_effect=fake.search.respond)
         mock.post(f"{SERVICE_URL}/v1/tools/execute").mock(side_effect=fake.execute.respond)
         mock.post(url__regex=rf"^{re.escape(SERVICE_URL)}/v1/interactions/(?P<interaction_id>[^/]+)/wait$").mock(
             side_effect=fake.wait.respond

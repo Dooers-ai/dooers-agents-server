@@ -8,6 +8,8 @@ class SettingsFieldType(StrEnum):
     TEXT = "text"
     NUMBER = "number"
     SELECT = "select"
+    MULTISELECT = "multiselect"
+    """Several ``options``; ``value`` is a list of option values."""
     CHECKBOX = "checkbox"
     TEXTAREA = "textarea"
     PASSWORD = "password"
@@ -43,6 +45,8 @@ class SettingsField(BaseModel):
     user_editable: bool = True
 
     placeholder: str | None = None
+    hint: str | None = None
+    """Help text shown next to the label (an (i) icon with the text on hover)."""
     options: list[SettingsSelectOption] | None = None
     min: int | float | None = None
     max: int | float | None = None
@@ -60,6 +64,59 @@ class SettingsFieldGroup(BaseModel):
     fields: list[SettingsField]
     collapsible: Literal["open", "closed"] | None = None
     visibility: SettingsFieldVisibility = SettingsFieldVisibility.USER
+    hint: str | None = None
+
+
+USER_SCOPE_SEPARATOR = "::user::"
+
+
+def user_settings_key(agent_id: str, user_id: str) -> str:
+    """Storage key of one person's values for ``USER`` fields (same table as the agent's)."""
+    return f"{agent_id}{USER_SCOPE_SEPARATOR}{user_id}"
+
+
+def is_personal_user(user_id: str | None) -> bool:
+    """People who get their own ``USER`` values: signed-in users, not guests or the agent."""
+    return bool(user_id) and not str(user_id).startswith("guest:")
+
+
+def user_field_ids(schema: "SettingsSchema | None") -> set[str]:
+    """Ids of the fields each person sets for themselves (``USER`` visibility)."""
+    if schema is None:
+        return set()
+    return {f.id for f in _collect_all_fields(schema.fields) if f.visibility == SettingsFieldVisibility.USER}
+
+
+def merge_user_values(agent_values: dict[str, Any], user_values: dict[str, Any], schema: "SettingsSchema | None") -> dict[str, Any]:
+    """The agent's values with this person's own values on top — only for ``USER`` fields.
+
+    A person who never saved a field keeps the agent's value (what everyone saw before
+    per-user settings existed), then the schema default.
+    """
+    allowed = user_field_ids(schema)
+    personal = {k: v for k, v in (user_values or {}).items() if k in allowed}
+    return {**(agent_values or {}), **personal}
+
+
+def normalize_setting_value(field: SettingsField, value: Any) -> Any:
+    """``value`` as stored for ``field``; raises ``ValueError`` when it does not fit.
+
+    Only ``multiselect`` is checked: a list of option values, de-duplicated in option order.
+    """
+    if field.type != SettingsFieldType.MULTISELECT:
+        return value
+    if value is None:
+        return []
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ValueError("multiselect value must be a list of strings")
+    if field.options is None:
+        return list(dict.fromkeys(value))
+    order = [opt.value for opt in field.options]
+    unknown = sorted(set(value) - set(order))
+    if unknown:
+        raise ValueError(f"unknown option(s): {', '.join(unknown)}")
+    chosen = set(value)
+    return [option for option in order if option in chosen]
 
 
 def _collect_all_fields(items: list["SettingsField | SettingsFieldGroup"]) -> list[SettingsField]:
