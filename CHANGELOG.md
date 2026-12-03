@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.36.0] — 2026-12-03
+
+### Added
+
+- `connectors.list(on_behalf_of=..., unattended=True)`: the connectors and tools the agent could use
+  with nobody in the chat (a scheduled task, a webhook), as the platform will answer then, even when
+  the person is in the chat now. Tools missing for `person_required` or
+  `needs_approval_without_presence` need the person to let this agent use them when they are not
+  in the chat. Lets an agent warn at scheduling time instead of failing when the task runs.
+- `ConnectorTransport.post(..., presence=False)` sends no `connector_session`.
+
 ## [0.35.0] — 2026-11-30
 
 ### Added

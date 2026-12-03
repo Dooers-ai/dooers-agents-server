@@ -447,3 +447,19 @@ def test_turn_internals_are_not_public_api():
     assert {"current_turn", "TurnContext"}.isdisjoint(connectors.__all__)
     assert callable(current_turn) and TurnContext.__name__ == "TurnContext"  # still importable from their module
     assert 'body["content"]' in connectors.__doc__  # the module example: call() returns the body, not the event
+
+
+async def test_list_unattended_answers_as_with_nobody_in_the_chat(svc, turn):
+    """A scheduled task will run with nobody there: ``unattended`` asks without the presence session."""
+    svc.list.return_value = {"tools": [{"name": "gmail__send_email", "status": "unavailable", "reason": "person_required"}]}
+
+    await connectors.list(on_behalf_of="u1")
+    attended = svc.list.calls[0].json()
+    out = await connectors.list(on_behalf_of="u1", unattended=True)
+    unattended = svc.list.calls[1].json()
+
+    assert attended["connector_session"] is not None  # the turn has a person in the chat
+    assert unattended["connector_session"] is None
+    assert unattended["on_behalf_of"] == "u1"
+    assert unattended["include_unavailable"] is True
+    assert out[0]["unavailable"] == [{"tool": "send_email", "reason": "person_required"}]
