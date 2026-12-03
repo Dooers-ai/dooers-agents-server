@@ -18,7 +18,7 @@ from dooers.agents.server.observability.service_token import (
     core_base_url,
     resolve_runtime_api_key,
 )
-from dooers.tools.connectors import presence
+from dooers.tools.connectors import presence as _presence
 from dooers.tools.connectors.errors import ConnectorError
 from dooers.tools.connectors.runtime import TurnContext, current_turn
 
@@ -35,7 +35,7 @@ def reset_transport_state() -> None:
     global _token_client, _http_client
     _token_client = None
     _http_client = None
-    presence.reset_presence_cache()
+    _presence.reset_presence_cache()
 
 
 def _service_token_client() -> ServiceTokenClient:
@@ -102,7 +102,10 @@ class ConnectorTransport:
         *,
         timeout: float = 60.0,
         on_behalf_of: str | None = None,
+        presence: bool = True,
     ) -> dict[str, Any]:
+        """POST to the service as the active turn. ``presence=False`` sends no ``connector_session``
+        even when someone is in the chat: the platform then answers as it would with nobody there."""
         turn = _require_turn()  # before the URL: outside a handler turn, that is the error worth reporting
         base = _base_url()
         token = await _service_token(turn)
@@ -115,7 +118,7 @@ class ConnectorTransport:
                 "thread_id": turn.thread_id,
                 "channel": turn.channel,
             },
-            "connector_session": await presence.connector_session(turn),
+            "connector_session": await _presence.connector_session(turn) if presence else None,
             "on_behalf_of": on_behalf_of,
         }
         try:

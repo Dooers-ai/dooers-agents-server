@@ -624,15 +624,21 @@ async def call(
     raise error(message) if error else ConnectorError(message, status=status or "error")
 
 
-async def list_connectors(*, on_behalf_of: str | None = None) -> list[dict[str, Any]]:
+async def list_connectors(*, on_behalf_of: str | None = None, unattended: bool = False) -> list[dict[str, Any]]:
     """The agent's connectors in this turn, each with the tools it may use and why the others are missing.
 
     Shape: ``[{"slug", "name", "type", "tools": [tool], "unavailable": [{"tool", "reason"}]}]``.
+
+    ``unattended=True``: what the agent could use with nobody in the chat (a scheduled task, a
+    webhook), acting for ``on_behalf_of`` — as the platform will answer then, even if the person is
+    here now. A tool missing for ``person_required`` or ``needs_approval_without_presence`` needs
+    the person to let this agent use it when they are not in the chat (their connections page).
     """
     body = await ConnectorTransport().post(
         _LIST_PATH,
         {"only": None, "read_only": False, "include_unavailable": True},
         on_behalf_of=on_behalf_of,
+        presence=not unattended,
     )
     groups: dict[str, dict[str, Any]] = {}
     for item in _tool_items(body):
