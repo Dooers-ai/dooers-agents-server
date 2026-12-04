@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.37.0] — 2026-12-03
+
+### Added
+
+- **Files of the conversation in connector tools.** `connectors.tools(files=resolver)`: `resolver` is
+  `async (ref) -> str | None`, the id (or name) the model wrote for a file of the conversation turned
+  into a temporary HTTPS link the connector service can download (`None`: no such file). With it, the
+  SDK tells the service it can do this (`capabilities: ["file_args"]`, on list and search) and the
+  service offers tools that take a file (each says which arguments in `file_args`, e.g. OneDrive
+  `upload_file`). Before a call, those arguments go as the links; an unknown file comes back
+  `invalid_arguments` without reaching the service. Without `files` nothing changes: the service
+  leaves those tools out. `FileResolver` is the resolver's type.
+
 ## [0.36.0] — 2026-12-03
 
 ### Added

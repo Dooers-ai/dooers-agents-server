@@ -17,7 +17,7 @@ import json
 import logging
 import uuid
 from collections import OrderedDict
-from collections.abc import Callable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine
 from typing import Any
 
 from dooers.tools.connectors.errors import (
@@ -60,6 +60,12 @@ SEARCH_TITLE = "Buscar ferramentas"
 LOAD_TOOL = "load_tools"
 CALL_TOOL = "call_tool"
 _META = (SEARCH_TOOL, LOAD_TOOL, CALL_TOOL)
+#: What this SDK tells the service it can do when the agent gives it ``files``: swap a file id for a link.
+FILE_ARGS = "file_args"
+
+#: ``files=`` of ``tools()``: the id (or name) the model wrote for a file of the conversation -> a temporary
+#: HTTPS link the connector service can download, or ``None`` when there is no such file.
+FileResolver = Callable[[str], Awaitable[str | None]]
 #: Threads whose loaded tools this process remembers between turns.
 _THREADS_REMEMBERED = 2000
 _loaded_by_thread: OrderedDict[tuple[str, str], list[str]] = OrderedDict()
@@ -110,8 +116,10 @@ class ToolSet:
         only: list[str] | None = None,
         read_only: bool = False,
         thread_key: tuple[str, str] | None = None,
+        files: FileResolver | None = None,
     ) -> None:
         self._all = specs
+        self._files = files
         self._by_name = {spec["name"]: spec for spec in specs}
         self._on_behalf_of = on_behalf_of
         self._interaction_timeout = dict(interaction_timeout or {})
@@ -180,7 +188,13 @@ class ToolSet:
     async def _search_body(self, query: str, limit: int) -> dict[str, Any]:
         return await ConnectorTransport().post(
             _SEARCH_PATH,
-            {"query": query, "limit": limit, "only": self._only, "read_only": self._read_only},
+            {
+                "query": query,
+                "limit": limit,
+                "only": self._only,
+                "read_only": self._read_only,
+                **_capabilities(self._files),
+            },
             on_behalf_of=self._on_behalf_of,
         )
 
@@ -215,6 +229,7 @@ class ToolSet:
             only=self._only,
             read_only=self._read_only,
             thread_key=self._thread_key,
+            files=self._files,
         )
 
     def openai(self) -> list[dict[str, Any]]:
@@ -343,9 +358,12 @@ class ToolSet:
             return {"status": "denied", "message": f"A tool {parsed.name!r} não está disponível.{hint}"}
         if self.searching and parsed.name not in self.visible_tools:
             self.load([parsed.name])  # called straight from the search results: keep it for the next calls
+        arguments, problem = await self._with_file_links(parsed.name, parsed.arguments)
+        if problem:
+            return {"status": "invalid_arguments", "message": problem}
         out = await execute(
             parsed.name,
-            parsed.arguments,
+            arguments,
             call_id=parsed.call_id,
             bound=self._bound.get(parsed.name, {}),
             on_behalf_of=self._on_behalf_of,
@@ -354,6 +372,26 @@ class ToolSet:
             display_name=self._title(parsed.name),
         )
         return _for_llm(out)
+
+    async def _with_file_links(self, name: str, arguments: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
+        """The file arguments of ``name`` (``file_args`` of its spec) as the links ``files`` gives for them."""
+        file_args = self._by_name[name].get("file_args") or []
+        if not file_args or self._files is None:
+            return arguments, None
+        out = dict(arguments)
+        for key in file_args:
+            ref = out.get(key)
+            if not isinstance(ref, str) or not ref.strip():
+                continue
+            try:
+                link = await self._files(ref.strip())
+            except Exception:  # noqa: BLE001 — the agent's resolver must not break the turn
+                logger.warning("connectors: could not resolve the file %r", ref, exc_info=True)
+                link = None
+            if not link:
+                return arguments, f"O arquivo {ref!r} não está nesta conversa. Use o id de um arquivo da conversa."
+            out[key] = link
+        return out, None
 
     async def _run_meta(self, parsed: ParsedCall) -> dict[str, Any]:
         args = parsed.arguments or {}
@@ -523,15 +561,19 @@ async def tools(
     interaction_timeout: float | None = None,
     search: bool | None = None,
     pinned: list[str] | None = None,
+    files: FileResolver | None = None,
 ) -> ToolSet:
     """The connector tools this agent may use in this turn. Raises ``ConnectorError`` if the list cannot be fetched.
 
     ``search``: ``None`` turns search mode on above ``SEARCH_THRESHOLD`` tools; ``True`` / ``False`` force it.
     ``pinned``: tool names (or connector slugs) the model always sees in search mode.
+    ``files``: how this agent turns a file of the conversation (the id or name the model writes) into a temporary
+    HTTPS link. With it, tools that take a file (``file_args``, e.g. saving a file to OneDrive) are offered too;
+    without it they are left out.
     """
     body = await ConnectorTransport().post(
         _LIST_PATH,
-        {"only": only, "read_only": read_only, "include_unavailable": False},
+        {"only": only, "read_only": read_only, "include_unavailable": False, **_capabilities(files)},
         on_behalf_of=on_behalf_of,
     )
     off, use = _turn_switches()
@@ -562,7 +604,13 @@ async def tools(
         only=only,
         read_only=read_only,
         thread_key=key,
+        files=files,
     )
+
+
+def _capabilities(files: FileResolver | None) -> dict[str, Any]:
+    """``capabilities`` for the service: older services ignore the field, so it goes only when it says something."""
+    return {"capabilities": [FILE_ARGS]} if files is not None else {}
 
 
 def _connector_slug(spec: dict[str, Any]) -> str:
