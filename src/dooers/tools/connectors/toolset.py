@@ -374,23 +374,30 @@ class ToolSet:
         return _for_llm(out)
 
     async def _with_file_links(self, name: str, arguments: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
-        """The file arguments of ``name`` (``file_args`` of its spec) as the links ``files`` gives for them."""
+        """The file arguments of ``name`` (``file_args`` of its spec, one file or a list) as the links ``files`` gives."""
         file_args = self._by_name[name].get("file_args") or []
         if not file_args or self._files is None:
             return arguments, None
         out = dict(arguments)
         for key in file_args:
-            ref = out.get(key)
-            if not isinstance(ref, str) or not ref.strip():
-                continue
-            try:
-                link = await self._files(ref.strip())
-            except Exception:  # noqa: BLE001 — the agent's resolver must not break the turn
-                logger.warning("connectors: could not resolve the file %r", ref, exc_info=True)
-                link = None
-            if not link:
-                return arguments, f"O arquivo {ref!r} não está nesta conversa. Use o id de um arquivo da conversa."
-            out[key] = link
+            value = out.get(key)
+            refs = value if isinstance(value, list) else [value]
+            links = []
+            for ref in refs:
+                if not isinstance(ref, str) or not ref.strip():
+                    continue
+                try:
+                    link = await self._files(ref.strip())
+                except Exception:  # noqa: BLE001 — the agent's resolver must not break the turn
+                    logger.warning("connectors: could not resolve the file %r", ref, exc_info=True)
+                    link = None
+                if not link:
+                    return arguments, f"O arquivo {ref!r} não está nesta conversa. Use o id de um arquivo da conversa."
+                links.append(link)
+            if isinstance(value, list):
+                out[key] = links
+            elif links:
+                out[key] = links[0]
         return out, None
 
     async def _run_meta(self, parsed: ParsedCall) -> dict[str, Any]:
@@ -577,11 +584,7 @@ async def tools(
         on_behalf_of=on_behalf_of,
     )
     off, use = _turn_switches()
-    specs = [
-        item
-        for item in _tool_items(body)
-        if item.get("status") != "unavailable" and _connector_slug(item) not in off
-    ]
+    specs = [item for item in _tool_items(body) if item.get("status") != "unavailable" and _connector_slug(item) not in off]
     searching = len(specs) > SEARCH_THRESHOLD if search is None else search
     key = _thread_key()
     loaded: list[str] = []
