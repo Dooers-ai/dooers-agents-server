@@ -502,3 +502,22 @@ async def test_a_file_argument_goes_as_the_link_the_agent_gives(svc, turn):
     out = await ts.run(openai_call(json.dumps({"file": "nope"}), call_id="c2", name="onedrive__upload_file"))
     assert json.loads(out["content"])["status"] == "invalid_arguments"
     assert len(svc.execute.calls) == 1  # an unknown file never reaches the service
+
+
+async def test_a_list_of_files_goes_as_a_list_of_links(svc, turn):
+    async def files(ref: str) -> str | None:
+        return f"https://agents.dooers.ai/a/files/t/{ref}" if ref.startswith("file_") else None
+
+    send = {**UPLOAD, "name": "gmail__send_message", "file_args": ["attachments"]}
+    svc.list.return_value = {"tools": [send]}
+    svc.execute.return_value = OK
+    ts = await connectors.tools(files=files)
+    await ts.run(openai_call(json.dumps({"to": ["a@x.com"], "attachments": ["file_1", "file_2"]}), name="gmail__send_message"))
+    assert svc.execute.calls[0].json()["arguments"]["attachments"] == [
+        "https://agents.dooers.ai/a/files/t/file_1",
+        "https://agents.dooers.ai/a/files/t/file_2",
+    ]
+    out = await ts.run(openai_call(json.dumps({"attachments": ["file_1", "x"]}), call_id="c2", name="gmail__send_message"))
+    assert json.loads(out["content"])["status"] == "invalid_arguments" and len(svc.execute.calls) == 1
+    await ts.run(openai_call(json.dumps({"to": ["a@x.com"]}), call_id="c3", name="gmail__send_message"))
+    assert "attachments" not in svc.execute.calls[1].json()["arguments"]  # no files: nothing added
