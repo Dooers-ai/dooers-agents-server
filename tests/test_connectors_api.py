@@ -463,3 +463,42 @@ async def test_list_unattended_answers_as_with_nobody_in_the_chat(svc, turn):
     assert unattended["on_behalf_of"] == "u1"
     assert unattended["include_unavailable"] is True
     assert out[0]["unavailable"] == [{"tool": "send_email", "reason": "person_required"}]
+
+
+UPLOAD = {
+    **CREATE_EVENT,
+    "name": "onedrive__upload_file",
+    "tool": "upload_file",
+    "title": "Salvar arquivo da conversa",
+    "input_schema": {"type": "object", "properties": {"file": {"type": "string"}, "name": {"type": "string"}}, "required": ["file"]},
+    "state": "always_allow",
+    "file_args": ["file"],
+}
+
+
+async def test_without_files_the_service_is_not_told_about_file_arguments(svc, turn):
+    svc.list.return_value = {"tools": [CREATE_EVENT]}
+    await connectors.tools()
+    assert "capabilities" not in svc.list.calls[0].json()
+
+
+async def test_a_file_argument_goes_as_the_link_the_agent_gives(svc, turn):
+    seen: list[str] = []
+
+    async def files(ref: str) -> str | None:
+        seen.append(ref)
+        return "https://agents.dooers.ai/a/files/tok/relatorio.docx" if ref == "file_1" else None
+
+    svc.list.return_value = {"tools": [UPLOAD]}
+    svc.execute.return_value = OK
+    ts = await connectors.tools(files=files)
+    assert svc.list.calls[0].json()["capabilities"] == ["file_args"]
+
+    out = await ts.run(openai_call(json.dumps({"file": "file_1", "name": "r.docx"}), name="onedrive__upload_file"))
+    sent = svc.execute.calls[0].json()["arguments"]
+    assert sent == {"file": "https://agents.dooers.ai/a/files/tok/relatorio.docx", "name": "r.docx"}
+    assert seen == ["file_1"] and json.loads(out["content"])["status"] == "ok"
+
+    out = await ts.run(openai_call(json.dumps({"file": "nope"}), call_id="c2", name="onedrive__upload_file"))
+    assert json.loads(out["content"])["status"] == "invalid_arguments"
+    assert len(svc.execute.calls) == 1  # an unknown file never reaches the service
