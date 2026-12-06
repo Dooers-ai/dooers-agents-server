@@ -41,6 +41,8 @@ async def test_connect_uses_alloydb_iam_no_password():
     assert call.kwargs["user"] == "tenant-84601f39ecd0@dooers-agents.iam"
     assert call.kwargs["db"] == "agent_x"
     assert call.kwargs["enable_iam_auth"] is True
+    # Named, so the shared cluster's load can be attributed to agents.
+    assert call.kwargs["server_settings"] == {"application_name": "dooers-agents-server"}
     # No password anywhere in the pool creation.
     assert "password" not in created["kwargs"]
 

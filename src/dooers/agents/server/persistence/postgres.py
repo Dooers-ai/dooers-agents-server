@@ -51,6 +51,11 @@ def _build_ssl_context(ssl_config: bool | str) -> ssl_module.SSLContext | str | 
     return None
 
 
+#: Shown in pg_stat_activity and Query Insights. Agents share a cluster with Dooers services
+#: that may log in with the same tenant login; the name tells this SDK's sessions apart.
+APPLICATION_NAME = "dooers-agents-server"
+
+
 class PostgresPersistence:
     def __init__(
         self,
@@ -93,6 +98,7 @@ class PostgresPersistence:
                 database=self._database,
                 password=self._password,
                 ssl=ssl_param,
+                server_settings={"application_name": APPLICATION_NAME},
                 min_size=1,
                 max_size=10,
                 timeout=30,

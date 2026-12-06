@@ -12,7 +12,7 @@ import logging
 import asyncpg
 
 from dooers.agents.server.config import OnSettingsUpdated
-from dooers.agents.server.persistence.postgres import PostgresPersistence
+from dooers.agents.server.persistence.postgres import APPLICATION_NAME, PostgresPersistence
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +83,7 @@ class DooersPersistence(PostgresPersistence):
                 db=self._database,
                 enable_iam_auth=True,
                 ip_type=ip,
+                server_settings={"application_name": APPLICATION_NAME},
             )
 
         self._pool = await asyncpg.create_pool(
