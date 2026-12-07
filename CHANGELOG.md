@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.37.3] — 2026-12-07
+
+### Fixed
+
+- `dooers.tools.tasks`: when the core refuses the turn's proof of presence (the message's handshake
+  is too old for a long turn), the error says so (`code="PRESENCE_EXPIRED"`): retrying in the same
+  turn fails, the person has to send a new message. Before, the model read "invalid or expired
+  presence token" and told the person it was a temporary platform error. Core now accepts the chat
+  handshake for 10 minutes in this exchange (dooers-service-core#376), so this is rare.
+
+- `dooers.tools.sandbox`: a sandbox that expired at its TTL (or was deleted) raises the new
+  `SandboxGone` and its cached id is dropped, so the next `sandbox.open()` for the thread creates a new
+  one. Before, the process kept the dead id forever and every call failed with 409 "busy or
+  unavailable" until the agent restarted. Deleting a gone sandbox is a no-op.
+
 ## [0.37.2] — 2026-12-06
 
 ### Changed

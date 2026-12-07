@@ -41,6 +41,7 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "Identity",
+    "PRESENCE_EXPIRED",
     "TasksError",
     "TasksUnavailable",
     "available",
@@ -59,6 +60,16 @@ _TOOL_PATH = "/api/v1/external/tools/scheduled-tasks"
 _REFRESH_MARGIN_SECONDS = 60.0
 # (agent, sha256(presence), personal) -> (token, usable_until)
 _tokens: dict[tuple[str, str, bool], tuple[str, float]] = {}
+
+
+#: ``TasksError.code`` when the turn's proof that the person is in the chat is too old to schedule.
+PRESENCE_EXPIRED = "PRESENCE_EXPIRED"
+PRESENCE_EXPIRED_MESSAGE = (
+    "The proof that the person is in the chat expired during this long turn, so tasks cannot be "
+    "scheduled now. Retrying in this turn fails the same way. Tell the person what you will schedule "
+    "and ask them to send a short message (e.g. \"pode agendar\"); then schedule it first thing in the next turn. "
+    "It is not a platform outage."
+)
 
 
 class TasksError(RuntimeError):
@@ -135,6 +146,10 @@ async def _token(*, personal: bool, identity: Identity | None = None) -> str:
         raise TasksError(f"core unreachable: {type(exc).__name__}") from exc
     if response.status_code != 200:
         code, message = _error_of(response)
+        if response.status_code == 401 and "presence token" in (message or ""):
+            # The proof of presence is the token of the message that started this turn: retrying in
+            # the same turn sends the same token. Only a new message from the person brings a new one.
+            raise TasksError(PRESENCE_EXPIRED_MESSAGE, status=401, code=PRESENCE_EXPIRED)
         raise TasksError(message or f"core refused the tasks token ({response.status_code})", status=response.status_code, code=code)
     data = (response.json() or {}).get("data") or {}
     token = data.get("accessToken")

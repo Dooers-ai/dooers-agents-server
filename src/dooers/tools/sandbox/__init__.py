@@ -42,6 +42,7 @@ __all__ = [
     "SandboxContext",
     "SandboxError",
     "SandboxFileMissing",
+    "SandboxGone",
     "is_configured",
     "open",
 ]
@@ -60,6 +61,14 @@ class SandboxError(RuntimeError):
 
 class SandboxFileMissing(SandboxError):
     pass
+
+
+class SandboxGone(SandboxError):
+    """The sandbox no longer exists (expired at its TTL, deleted, or failed) and its files are gone.
+
+    The cached id is dropped: the next :func:`open` for the same thread creates a new, empty
+    sandbox. Callers that keep state in the sandbox should restore it there and retry.
+    """
 
 
 @dataclass(frozen=True)
@@ -143,6 +152,14 @@ def _session_id(context: SandboxContext, profile: str) -> str:
     return "thr_" + hashlib.sha256(raw.encode()).hexdigest()[:40]
 
 
+def _is_gone(response: httpx.Response) -> bool:
+    """410 = expired/deleted (service >= fix/sandbox-gone-410); 404 "sandbox not found" = deleted.
+    A 404 for a missing *file* is not this (its detail names the file, not the sandbox)."""
+    if response.status_code == 410:
+        return True
+    return response.status_code == 404 and "sandbox not found" in response.text
+
+
 class Sandbox:
     """One remote sandbox. Paths are relative to the sandbox workspace (``/workspace``)."""
 
@@ -157,9 +174,19 @@ class Sandbox:
         timeout = kwargs.pop("timeout", self._timeout)
         try:
             async with httpx.AsyncClient(timeout=timeout) as client:
-                return await client.request(method, f"{_base_url()}{path}", headers=headers, **kwargs)
+                response = await client.request(method, f"{_base_url()}{path}", headers=headers, **kwargs)
         except httpx.HTTPError as exc:
             raise SandboxError(f"sandbox request failed: {exc}") from exc
+        if self.id and _is_gone(response):
+            self._forget()
+            if method != "DELETE":
+                raise SandboxGone(f"sandbox {self.id} is gone ({response.status_code}): {response.text[:200]}")
+        return response
+
+    def _forget(self) -> None:
+        for key, value in list(_sessions.items()):
+            if value == self.id:
+                _sessions.pop(key, None)
 
     async def exec(
         self,
@@ -207,11 +234,9 @@ class Sandbox:
 
     async def close(self) -> None:
         response = await self._request("DELETE", f"/v1/sandboxes/{self.id}")
-        if response.status_code not in (204, 404):
+        if response.status_code not in (204, 404, 410):
             raise SandboxError(f"sandbox delete returned {response.status_code}")
-        for key, value in list(_sessions.items()):
-            if value == self.id:
-                _sessions.pop(key, None)
+        self._forget()
 
 
 async def open(  # noqa: A001 — mirrors ``sandbox.open`` in docs
