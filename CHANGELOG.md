@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.39.0] — 2026-12-10
+
+### Added
+
+- `dooers.tools.connectors`: `ToolSet.export(name, arguments, format="csv"|"json", columns=None,
+  max_rows=None)` asks the connector service for every page of a read tool's listing at once, without
+  the 32 KB cut of a normal call, and returns the file (`content["export"]` with `data`, `rows`,
+  `columns`, `pages`, `complete`, `stopped_reason`, and `available_columns` when `columns` was given).
+  The agent keeps the file and shows the model only a summary. Approval and connect cards work as in a
+  normal call; write tools are refused by the service. `ToolSet.tool_spec(name)` returns a tool's list
+  item, also for tools not loaded yet.
+
 ## [0.38.0] — 2026-12-10
 
 ### Added

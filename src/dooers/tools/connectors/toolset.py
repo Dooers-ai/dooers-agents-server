@@ -373,6 +373,46 @@ class ToolSet:
         )
         return _for_llm(out)
 
+    async def export(
+        self,
+        name: str,
+        arguments: dict[str, Any] | None = None,
+        *,
+        format: str = "csv",
+        columns: list[str] | None = None,
+        max_rows: int | None = None,
+        call_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Every page of the read tool ``name`` in one file, fetched by the service without the 32 KB cut.
+
+        Returns the service body; on ``status == "ok"``, ``content["export"]`` carries ``data`` (CSV or JSON
+        text), ``rows``, ``columns``, ``pages``, ``complete`` and ``stopped_reason``. Approval and connect
+        cards work as in a normal call. Only tools of this set, and only read tools (the service refuses others).
+        """
+        if name not in self._by_name:
+            return {"status": "denied", "message": f"A tool {name!r} não está disponível."}
+        spec: dict[str, Any] = {"format": format}
+        if columns:
+            spec["columns"] = list(columns)
+        if max_rows:
+            spec["max_rows"] = int(max_rows)
+        out = await execute(
+            name,
+            dict(arguments or {}),
+            call_id=call_id or "",
+            bound=self._bound.get(name, {}),
+            on_behalf_of=self._on_behalf_of,
+            interaction_timeout=self._interaction_timeout,
+            emit_tool_events=False,
+            display_name=self._title(name),
+            export=spec,
+        )
+        return {key: value for key, value in out.items() if key != "interaction"}
+
+    def tool_spec(self, name: str) -> ToolSpec | None:
+        """The ``/v1/tools/list`` item of ``name`` (also for tools not loaded yet in search mode)."""
+        return self._by_name.get(name)
+
     async def _with_file_links(self, name: str, arguments: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
         """The file arguments of ``name`` (``file_args`` of its spec, one file or a list) as the links ``files`` gives."""
         file_args = self._by_name[name].get("file_args") or []
