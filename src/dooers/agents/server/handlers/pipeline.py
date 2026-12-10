@@ -16,7 +16,11 @@ from dooers.agents.server.exceptions import HandlerError, UnsupportedContentType
 from dooers.agents.server.features.analytics.agent_analytics import AgentAnalytics
 from dooers.agents.server.features.analytics.models import AnalyticsEvent
 from dooers.agents.server.features.settings.agent_settings import AgentSettings
-from dooers.agents.server.handlers.content_policy import format_allowed_content_policy_denial
+from dooers.agents.server.handlers.content_policy import (
+    accepts_video,
+    format_allowed_content_policy_denial,
+    is_video_mime,
+)
 from dooers.agents.server.handlers.context import AgentContext
 from dooers.agents.server.handlers.incoming import AgentIncoming
 from dooers.agents.server.handlers.memory import AgentMemory
@@ -34,6 +38,7 @@ from dooers.agents.server.protocol.models import (
     Thread,
     ThreadEvent,
     User,
+    VideoPart,
     WireC2S_ContentPart,
     WireS2C_AudioPart,
     WireS2C_ChartEventData,
@@ -48,6 +53,7 @@ from dooers.agents.server.protocol.models import (
     WireS2C_FormTextElement,
     WireS2C_ImagePart,
     WireS2C_TextPart,
+    WireS2C_VideoPart,
     WorkspaceQueueCatalog,
     deserialize_s2c_part,
 )
@@ -1959,7 +1965,8 @@ class HandlerPipeline:
 
             part_type = data.get("type")
 
-            if part_type == "video":
+            video_ok = accepts_video(self._allowed_content_types)
+            if part_type == "video" and not video_ok:
                 raise UnsupportedContentTypeError(
                     "Video attachments are not supported yet. Send text, audio, images, or documents.",
                 )
@@ -1968,7 +1975,7 @@ class HandlerPipeline:
                 handler_parts.append(TextPart(text=data["text"]))
                 storage_parts.append(WireS2C_TextPart(text=data["text"]))
 
-            elif part_type in ("audio", "image", "document") and data.get("ref_id"):
+            elif part_type in ("audio", "image", "document", "video") and data.get("ref_id"):
                 # WebSocket path — upload store first, then durable blob (replica / TTL)
                 ref_id = data["ref_id"]
                 entry = await self._resolve_upload_entry_for_ref(
@@ -2023,6 +2030,33 @@ class HandlerPipeline:
                             ref_id=ref_id,
                         )
                     )
+                elif part_type == "video" or (video_ok and is_video_mime(entry.mime_type)):
+                    # A video, or a video the chat sent as a document (clients older than the video
+                    # part): the handler gets a VideoPart; history keeps the type the client sent.
+                    wire_url = data.get("url")
+                    url_str = wire_url.strip() if isinstance(wire_url, str) else None
+                    if url_str == "":
+                        url_str = None
+                    handler_parts.append(
+                        VideoPart(
+                            data=entry.data,
+                            mime_type=entry.mime_type,
+                            filename=entry.filename,
+                            size_bytes=entry.size_bytes,
+                            duration=data.get("duration"),
+                            url=url_str,
+                        )
+                    )
+                    storage_cls = WireS2C_VideoPart if part_type == "video" else WireS2C_DocumentPart
+                    storage_parts.append(
+                        storage_cls(
+                            mime_type=entry.mime_type,
+                            filename=entry.filename,
+                            size_bytes=entry.size_bytes,
+                            url=url_str,
+                            ref_id=ref_id,
+                        )
+                    )
                 elif part_type == "document":
                     wire_url = data.get("url")
                     url_str = wire_url.strip() if isinstance(wire_url, str) else None
@@ -2047,7 +2081,7 @@ class HandlerPipeline:
                         )
                     )
 
-            elif part_type in ("audio", "image", "document") and not data.get("ref_id") and data.get("url"):
+            elif part_type in ("audio", "image", "document", "video") and not data.get("ref_id") and data.get("url"):
                 durl = data["url"]
                 url_str = durl.strip() if isinstance(durl, str) else None
                 if not url_str:
@@ -2083,6 +2117,26 @@ class HandlerPipeline:
                         WireS2C_ImagePart(
                             mime_type=data.get("mime_type"),
                             filename=data.get("filename"),
+                            url=url_str,
+                        )
+                    )
+                elif part_type == "video" or (video_ok and is_video_mime(data.get("mime_type"))):
+                    handler_parts.append(
+                        VideoPart(
+                            data=b"",
+                            mime_type=data.get("mime_type") or "video/*",
+                            filename=data.get("filename"),
+                            size_bytes=data.get("size_bytes"),
+                            duration=data.get("duration"),
+                            url=url_str,
+                        )
+                    )
+                    storage_cls = WireS2C_VideoPart if part_type == "video" else WireS2C_DocumentPart
+                    storage_parts.append(
+                        storage_cls(
+                            mime_type=data.get("mime_type"),
+                            filename=data.get("filename") or ("file" if part_type != "video" else None),
+                            size_bytes=data.get("size_bytes"),
                             url=url_str,
                         )
                     )

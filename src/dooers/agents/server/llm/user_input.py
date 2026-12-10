@@ -8,7 +8,7 @@ from typing import Any
 
 from dooers.agents.server.handlers.incoming import AgentIncoming
 from dooers.agents.server.llm.types import LlmWireFormat
-from dooers.agents.server.protocol.models import AudioPart, ContactPart, DocumentPart, ImagePart, TextPart
+from dooers.agents.server.protocol.models import AudioPart, ContactPart, DocumentPart, ImagePart, TextPart, VideoPart
 
 logger = logging.getLogger("dooers.llm")
 
@@ -72,6 +72,14 @@ def _document_to_input_text(part: DocumentPart) -> dict[str, Any]:
     if url:
         return _input_text_part(f"[document: {fname}] {url}")
     return _input_text_part(f"[document: {fname}]")
+
+
+def _video_to_input_text(part: VideoPart) -> dict[str, Any]:
+    fname = part.filename or "video"
+    url = _public_https_url(part.url)
+    if url:
+        return _input_text_part(f"[video: {fname}] {url}")
+    return _input_text_part(f"[video: {fname}]")
 
 
 def _image_has_payload(img: ImagePart) -> bool:
@@ -140,6 +148,8 @@ def _ordered_openai_responses_parts(
             parts.append(_audio_to_input_text(p))
         elif isinstance(p, DocumentPart):
             parts.append(_document_to_input_text(p))
+        elif isinstance(p, VideoPart):
+            parts.append(_video_to_input_text(p))
         elif isinstance(p, ContactPart):
             line = (p.display_name or "").strip() or "Contact"
             labeled = f"{line} [contact card]"
