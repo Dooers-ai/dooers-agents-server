@@ -28,7 +28,11 @@ def test_parse_allowed_json_list_string() -> None:
 
 
 def test_parse_allowed_unknown_tokens_only() -> None:
-    assert parse_allowed_content_types_setting("video, unknown") is None
+    assert parse_allowed_content_types_setting("hologram, unknown") is None
+
+
+def test_parse_allowed_video_is_a_known_kind() -> None:
+    assert parse_allowed_content_types_setting("video, unknown") == frozenset({"video"})
 
 
 def test_normalize_frozenset() -> None:

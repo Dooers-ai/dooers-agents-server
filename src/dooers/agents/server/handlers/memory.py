@@ -145,6 +145,9 @@ class AgentMemory:
                 elif p_type == "document":
                     fname = part.get("filename") or "document"
                     segments.append(f"[document: {fname}]")
+                elif p_type == "video":
+                    fname = part.get("filename") or "video"
+                    segments.append(f"[video: {fname}]")
             else:
                 if hasattr(part, "text") and part.text:
                     segments.append(part.text)
@@ -161,6 +164,9 @@ class AgentMemory:
                     elif part.type == "document":
                         fname = getattr(part, "filename", None) or "document"
                         segments.append(f"[document: {fname}]")
+                    elif part.type == "video":
+                        fname = getattr(part, "filename", None) or "video"
+                        segments.append(f"[video: {fname}]")
         return " ".join(segments)
 
     def _format_message(
@@ -371,6 +377,12 @@ class AgentMemory:
                         )
                     else:
                         raw.append({"type": "text", "text": f"[document: {fname}]"})
+                elif p_type == "video":
+                    # Models do not take video here: the history keeps a line with its link.
+                    fname = part.get("filename") or "video"
+                    url = part.get("url")
+                    u = cls._fetchable_image_url(url) if isinstance(url, str) else None
+                    raw.append({"type": "text", "text": f"[video: {fname}] {u}" if u else f"[video: {fname}]"})
             else:
                 if hasattr(part, "text") and part.text:
                     raw.append({"type": "text", "text": part.text})
@@ -433,6 +445,11 @@ class AgentMemory:
                             )
                         else:
                             raw.append({"type": "text", "text": f"[document: {fname}]"})
+                    elif part.type == "video":
+                        fname = getattr(part, "filename", None) or "video"
+                        url = getattr(part, "url", None)
+                        u = cls._fetchable_image_url(url) if isinstance(url, str) else None
+                        raw.append({"type": "text", "text": f"[video: {fname}] {u}" if u else f"[video: {fname}]"})
         merged = cls._merge_adjacent_text_parts(raw)
         return [p for p in merged if not (p.get("type") == "text" and not (str(p.get("text") or "")).strip())]
 

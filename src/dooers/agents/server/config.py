@@ -88,7 +88,7 @@ class AgentConfig:
     settings_schema: "SettingsSchema | None" = None
     #: If normalized to a non-empty set, the pipeline rejects *after* persisting the user message: it skips the
     #: creator handler and streams ``run_start`` → assistant ``text`` (see ``content_policy_denial_message``) →
-    #: ``run_end`` failed. Unknown / video attachment kinds are still rejected in ``setup``.
+    #: ``run_end`` failed. Unknown kinds are still rejected in ``setup``; ``video`` is opt-in (list it to receive videos).
     #: ``None`` / empty parse → no allowlist here (creator may validate manually).
     #: Pass ``frozenset({...})``, list/tuple tokens, comma-separated string, or JSON-array string — ``normalize_allowed_content_types``.
     allowed_content_types: frozenset[str] | tuple[str, ...] | list[str] | str | None = None

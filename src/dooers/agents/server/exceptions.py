@@ -1,5 +1,5 @@
 class UnsupportedContentTypeError(Exception):
-    """Raised when ingest cannot decode a ``ContentPart`` (e.g. video or unknown ``type``).
+    """Raised when ingest cannot decode a ``ContentPart`` (e.g. a video for an agent that did not opt in, or an unknown ``type``).
 
     The router maps this to a failed ``event.create`` ack **before** the user message exists.
     For chat allowlist mismatches (:class:`~dooers.config.AgentConfig.allowed_content_types`),

@@ -5,6 +5,28 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.38.0] — 2026-12-10
+
+### Added
+
+- Video attachments, opt-in. An agent that lists `video` in `AgentConfig.allowed_content_types`
+  (e.g. `"text,audio,image,document,video"`) receives a `VideoPart` (`data`, `mime_type`, `filename`,
+  `size_bytes`, `duration`, `url`) in `incoming.content`. New wire parts `WireC2S_VideoPart` /
+  `WireS2C_VideoPart` (`type: "video"`).
+  - `POST /uploads` recognizes `video/*` (and `.mp4`, `.mov`… by extension) as the kind `video`.
+  - A video that a chat client sends as a `document` (clients without the video part) reaches an
+    opted-in agent as a `VideoPart`; the thread history keeps the `document` part the client sent.
+  - History, memory and LLM input show it as `[video: <filename>] <url>`: models do not get the bytes.
+  - WhatsApp inline media is unchanged (no video yet).
+
+### Unchanged for every other agent
+
+- Without `video` in the allowlist, nothing changes: a `video` part is still rejected at ingest, a video
+  sent as a document stays a `DocumentPart`, and an allowlisted upload of a video is refused (the message
+  now says «video» instead of "not recognized").
+- `allowed_content_types="video"` alone used to parse as "no allowlist"; it is now an allowlist of
+  `video` only. List every kind the agent takes.
+
 ## [0.37.3] — 2026-12-07
 
 ### Fixed

@@ -10,12 +10,14 @@ from dooers.agents.server.handlers.content_policy import normalize_allowed_conte
 
 
 def infer_chat_upload_kind(mime_type: str, filename: str) -> str | None:
-    """Map upload to pipeline kind: image | audio | document; not ``text``."""
+    """Map upload to pipeline kind: image | audio | video | document; not ``text``."""
     m = (mime_type or "").strip().lower()
     if m.startswith("image/") and m != "image/*":
         return "image"
     if m.startswith("audio/") and m != "audio/*":
         return "audio"
+    if m.startswith("video/") and m != "video/*":
+        return "video"
 
     guess, _ = mimetypes.guess_type(filename)
     if guess:
@@ -24,6 +26,8 @@ def infer_chat_upload_kind(mime_type: str, filename: str) -> str | None:
             return "image"
         if g.startswith("audio/"):
             return "audio"
+        if g.startswith("video/"):
+            return "video"
 
     ext = os.path.splitext(filename or "")[1].lower()
     doc_exts = frozenset(
@@ -71,7 +75,7 @@ def enforce_allowed_chat_file_kind(
     kind = infer_chat_upload_kind(mime_type, filename)
     if kind is None:
         raise ValueError(
-            "Tipo de ficheiro não reconhecido como imagem, áudio ou documento.",
+            "Tipo de ficheiro não reconhecido como imagem, áudio, vídeo ou documento.",
         )
     if kind not in allowed:
         allowed_h = ", ".join(sorted(allowed))

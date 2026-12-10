@@ -35,7 +35,7 @@ def _hydrate_media_part(
     thread_id: str,
 ) -> object:
     pt = getattr(part, "type", None)
-    if pt not in ("image", "audio", "document"):
+    if pt not in ("image", "audio", "document", "video"):
         return part
     ref_id = getattr(part, "ref_id", None)
     if not ref_id:
