@@ -231,6 +231,7 @@ class AgentServer:
                 filename=filename,
                 mime_type=mime_type,
                 allowed_raw=getattr(cfg, "allowed_content_types", None),
+                extra_document_extensions=getattr(cfg, "chat_upload_document_extensions", None),
             )
 
         ref_id = await self.upload(data=data, filename=filename, mime_type=mime_type)

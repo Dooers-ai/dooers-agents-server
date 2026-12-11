@@ -95,6 +95,10 @@ class AgentConfig:
     #: When ``allowed_content_types`` blocks a ``message`` event, assistant copy shown in the thread. Use
     #: ``{offenders}`` (present types in the payload) and ``{allowed}`` (configured allowlist). English default applies if omitted/blank.
     content_policy_denial_message: str | None = None
+    #: Extra file extensions accepted as ``document`` in chat uploads, on top of the defaults (PDF, Office incl.
+    #: .doc/.ppt/.xls, CSV/TSV, TXT, MD, JSON, HTML, XML). E.g. ``(".zip", ".eml", ".odt")`` for an agent that
+    #: can read them. List, tuple, set or comma-separated string; a leading dot is optional.
+    chat_upload_document_extensions: frozenset[str] | tuple[str, ...] | list[str] | str | None = None
     # If set, called after each successful settings field change (also per key after set_settings bulk replace).
     on_settings_updated: OnSettingsUpdated | None = None
     # If set, settings.seed WebSocket frames are accepted (e.g. core copies template on hire).

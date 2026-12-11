@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.40.0] — 2026-12-11
+
+### Added
+- `AgentConfig.chat_upload_document_extensions`: extra extensions an agent accepts as `document` in chat uploads
+  (e.g. `.zip`, `.eml`, `.odt`). Opt-in; default `None` keeps the built-in list.
+
+### Fixed
+- Chat uploads of `.doc` and `.ppt` (and their MIME types) are recognized as `document`. The web document picker
+  already offered them, but the upload was refused as an unrecognized type.
+
 ## [0.39.0] — 2026-12-10
 
 ### Added
