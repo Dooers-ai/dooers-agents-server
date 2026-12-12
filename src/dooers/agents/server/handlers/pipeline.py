@@ -2319,6 +2319,7 @@ class HandlerPipeline:
                 filename=filename,
                 mime_type=mime,
                 allowed_raw=getattr(cfg, "allowed_content_types", None),
+                extra_document_extensions=getattr(cfg, "chat_upload_document_extensions", None),
             )
         except ValueError:
             logger.info(
