@@ -7,7 +7,7 @@ import mimetypes
 import time
 
 from dooers.agents.server.config import AgentConfig
-from dooers.agents.server.storage import azure_blob, gcs
+from dooers.agents.server.storage import azure_blob, gcs, s3
 from dooers.agents.server.storage.chat_artifact_keys import (
     build_chat_artifact_object_key,
     build_chat_artifact_thread_prefix,
@@ -19,8 +19,31 @@ logger = logging.getLogger(__name__)
 _DELETE_MAX_ATTEMPTS = 5
 
 
+def _uses_s3(cfg: AgentConfig) -> bool:
+    return (cfg.chat_storage_service or "").strip().lower() == "dooers" and (
+        (getattr(cfg, "dooers_storage_backend", "") or "").strip().lower() == "s3"
+    )
+
+
+def _s3_target(cfg: AgentConfig) -> s3.S3Target:
+    return s3.S3Target(
+        endpoint=(getattr(cfg, "dooers_s3_endpoint", "") or "").strip(),
+        bucket=(getattr(cfg, "dooers_s3_bucket", "") or "").strip(),
+        region=(getattr(cfg, "dooers_s3_region", "") or "").strip(),
+        access_key_id=(getattr(cfg, "dooers_s3_access_key_id", "") or "").strip(),
+        secret_access_key=(getattr(cfg, "dooers_s3_secret_access_key", "") or "").strip(),
+    )
+
+
 def resolve_chat_artifact_backend(cfg: AgentConfig) -> str:
     pref = (cfg.chat_storage_service or "none").strip().lower()
+    if pref == "dooers" and _uses_s3(cfg):
+        # S3-backed managed storage. The org-scoping is the key prefix (and the org's
+        # credentials only reach it), so fail closed without one.
+        if not _managed_prefix(cfg):
+            logger.warning("Managed S3 storage disabled: DOOERS_STORAGE_PREFIX is empty")
+            return "none"
+        return "s3"
     # Managed storage rides the GCS backend; the org-scoping is the object-key prefix.
     if pref == "dooers":
         return "gcp"
@@ -72,6 +95,8 @@ def put_chat_artifact(
             data,
             content_type,
         )
+    elif backend == "s3":
+        uri = s3.upload_bytes(_s3_target(cfg), key, data, content_type)
     elif backend == "azure":
         uri = azure_blob.upload_bytes_to_blob_name(
             (cfg.azure_storage_connection_string or "").strip(),
@@ -108,6 +133,8 @@ def try_fetch_upload_entry_from_blob(
     data: bytes | None = None
     if backend == "gcp":
         data = gcs.download_bytes((cfg.gcp_storage_bucket or "").strip(), key)
+    elif backend == "s3":
+        data = s3.download_bytes(_s3_target(cfg), key)
     elif backend == "azure":
         data = azure_blob.download_bytes(
             (cfg.azure_storage_connection_string or "").strip(),
@@ -126,6 +153,8 @@ def try_fetch_upload_entry_from_blob(
         if key_nt != key:
             if backend == "gcp":
                 data = gcs.download_bytes((cfg.gcp_storage_bucket or "").strip(), key_nt)
+            elif backend == "s3":
+                data = s3.download_bytes(_s3_target(cfg), key_nt)
             elif backend == "azure":
                 data = azure_blob.download_bytes(
                     (cfg.azure_storage_connection_string or "").strip(),
@@ -330,6 +359,32 @@ def promote_orphan_chat_artifact_if_present(
             )
         return
 
+    if backend == "s3":
+        t = _s3_target(cfg)
+        if not s3.object_exists(t, source_key):
+            return
+        if s3.object_exists(t, dest_key):
+            if not s3.delete_with_retries(t, source_key):
+                logger.warning(
+                    "promote orphan chat artifact: dest=%s exists but failed to delete orphan source=%s",
+                    dest_key,
+                    source_key,
+                )
+            return
+        uri = s3.copy_same_bucket(t, source_key, dest_key)
+        if not uri:
+            data = s3.download_bytes(t, source_key)
+            if not data or not s3.upload_bytes(t, dest_key, data, mime):
+                logger.warning("promote orphan chat artifact: S3 copy failed dest=%s", dest_key)
+                return
+        if not s3.delete_with_retries(t, source_key):
+            logger.warning(
+                "promote orphan chat artifact: S3 promoted dest=%s but failed to delete orphan source=%s",
+                dest_key,
+                source_key,
+            )
+        return
+
     if backend == "azure":
         cs = (cfg.azure_storage_connection_string or "").strip()
         container = (cfg.azure_storage_container or "").strip()
@@ -381,6 +436,11 @@ def delete_chat_artifacts_for_thread(
         if n:
             logger.info("[agents] deleted %s chat artifact object(s) prefix=%s", n, prefix)
         return n
+    if backend == "s3":
+        n = s3.delete_with_prefix(_s3_target(cfg), prefix)
+        if n:
+            logger.info("[agents] deleted %s chat artifact object(s) prefix=%s", n, prefix)
+        return n
     if backend == "azure":
         n = azure_blob.delete_blobs_with_prefix(
             (cfg.azure_storage_connection_string or "").strip(),
@@ -401,6 +461,8 @@ def chat_artifact_object_exists(cfg: AgentConfig, object_key: str) -> bool:
     key = object_key.strip()
     if backend == "gcp":
         return _gcs_blob_exists((cfg.gcp_storage_bucket or "").strip(), key)
+    if backend == "s3":
+        return s3.object_exists(_s3_target(cfg), key)
     if backend == "azure":
         return _azure_blob_exists(
             (cfg.azure_storage_connection_string or "").strip(),
@@ -417,6 +479,12 @@ def sign_chat_artifact_read_url(cfg: AgentConfig, object_key: str) -> str | None
     ttl = max(1, int(getattr(cfg, "chat_artifact_signed_url_ttl_minutes", 60) or 60))
     # Managed storage runs as the tenant SA (no JSON key). Sign via iam.signBlob,
     # and only for keys already under the org prefix the SA is allowed to read.
+    if _uses_s3(cfg):
+        prefix = _managed_prefix(cfg)
+        if not prefix or not key.startswith(prefix):
+            logger.warning("Refusing to sign chat artifact outside managed prefix")
+            return None
+        return s3.generate_presigned_get_url(_s3_target(cfg), key, expiration_minutes=ttl)
     if (cfg.chat_storage_service or "").strip().lower() == "dooers":
         prefix = _managed_prefix(cfg)
         if prefix and not key.startswith(prefix):

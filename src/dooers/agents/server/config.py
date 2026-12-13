@@ -118,6 +118,17 @@ class AgentConfig:
     #: e.g. ``agents/<org_id>/``). Every managed chat blob is written under it so it falls
     #: inside the tenant SA's path-conditioned grant. Empty for the plain ``gcp`` backend.
     dooers_storage_prefix: str = field(default_factory=lambda: (os.environ.get("DOOERS_STORAGE_PREFIX") or "").strip())
+    #: Object store behind ``chat_storage_service="dooers"`` (env ``DOOERS_STORAGE_BACKEND``):
+    #: ``gcs`` (default, GCP tenant SA) or ``s3`` (S3-compatible, e.g. Magalu Object Storage,
+    #: with the ``DOOERS_S3_*`` settings below, injected by dooers-push).
+    dooers_storage_backend: str = field(default_factory=lambda: (os.environ.get("DOOERS_STORAGE_BACKEND") or "gcs").strip().lower())
+    dooers_s3_endpoint: str = field(default_factory=lambda: (os.environ.get("DOOERS_S3_ENDPOINT") or "").strip())
+    dooers_s3_bucket: str = field(default_factory=lambda: (os.environ.get("DOOERS_S3_BUCKET") or "").strip())
+    dooers_s3_region: str = field(default_factory=lambda: (os.environ.get("DOOERS_S3_REGION") or "").strip())
+    dooers_s3_access_key_id: str = field(default_factory=lambda: (os.environ.get("DOOERS_S3_ACCESS_KEY_ID") or "").strip())
+    dooers_s3_secret_access_key: str = field(
+        default_factory=lambda: (os.environ.get("DOOERS_S3_SECRET_ACCESS_KEY") or "").strip(), repr=False
+    )
     azure_storage_connection_string: str = field(default_factory=lambda: (os.environ.get("AZURE_STORAGE_CONNECTION_STRING") or "").strip())
     azure_storage_container: str = field(default_factory=lambda: (os.environ.get("AZURE_STORAGE_CONTAINER") or "").strip())
     chat_artifact_signed_url_ttl_minutes: int = field(
