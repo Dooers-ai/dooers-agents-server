@@ -954,6 +954,50 @@ class HandlerPipeline:
                 workspace_id=context.workspace_id,
             )
 
+        elif event.send_type == "video":
+            event_id = _generate_id()
+            thread_event = ThreadEvent(
+                id=event_id,
+                thread_id=thread_id,
+                run_id=current_run_id,
+                type="message",
+                actor="assistant",
+                author=event.data.get("author") or self._assistant_name,
+                content=[
+                    WireS2C_VideoPart(
+                        url=event.data["url"],
+                        filename=event.data["filename"],
+                        mime_type=event.data["mime_type"],
+                        size_bytes=event.data.get("size_bytes"),
+                        duration=event.data.get("duration"),
+                        ref_id=event.data.get("ref_id"),
+                    )
+                ],
+                data=self._assistant_delivery_data(context),
+                created_at=event_now,
+            )
+            await self._persistence.create_event(thread_event)
+            await self._dispatch_whatsapp_outbound(event, context, thread_event)
+            await self._broadcast(
+                context.agent_id,
+                {
+                    "type": "event.append",
+                    "thread_id": thread_id,
+                    "events": [thread_event],
+                },
+            )
+            await self._track_event(
+                context.agent_id,
+                AnalyticsEvent.MESSAGE_S2C.value,
+                thread_id=thread_id,
+                user_id=context.user.user_id,
+                run_id=current_run_id,
+                event_id=event_id,
+                data={"type": "video"},
+                organization_id=context.organization_id,
+                workspace_id=context.workspace_id,
+            )
+
         elif event.send_type == "contact":
             event_id = _generate_id()
             thread_event = ThreadEvent(

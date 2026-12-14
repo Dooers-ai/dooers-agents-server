@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.41.0] — 2026-12-14
+
+### Added
+- `send.video(url, filename, mime_type, *, ref_id=None, size_bytes=None, duration=None)`: an assistant
+  video the chat plays inline (`video` part, re-signed on replay through `ref_id`). On WhatsApp it is sent as a document.
+
 ## [0.40.0] — 2026-12-11
 
 ### Added
