@@ -191,6 +191,32 @@ class AgentSend:
             },
         )
 
+    def video(
+        self,
+        url: str,
+        filename: str,
+        mime_type: str,
+        author: str | None = None,
+        *,
+        ref_id: str | None = None,
+        size_bytes: int | None = None,
+        duration: float | None = None,
+    ) -> AgentEvent:
+        """A video the chat plays inline. ``ref_id`` from :meth:`AgentServer.store_artifact` keeps the URL
+        re-signable on replay. On WhatsApp it goes out as a document."""
+        return AgentEvent(
+            send_type="video",
+            data={
+                "url": url,
+                "filename": filename,
+                "mime_type": mime_type,
+                "author": author,
+                "ref_id": ref_id,
+                "size_bytes": size_bytes,
+                "duration": duration,
+            },
+        )
+
     def audio(
         self,
         url: str,
