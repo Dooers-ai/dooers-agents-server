@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import logging
 import mimetypes
+import threading
 import time
+from collections import OrderedDict
 
 from dooers.agents.server.config import AgentConfig
 from dooers.agents.server.storage import azure_blob, gcs
@@ -17,6 +19,71 @@ from dooers.agents.server.upload_store import UploadEntry
 logger = logging.getLogger(__name__)
 
 _DELETE_MAX_ATTEMPTS = 5
+
+
+class _TtlCache:
+    """Small thread-safe LRU with a per-entry deadline (``time.monotonic``)."""
+
+    def __init__(self, max_entries: int) -> None:
+        self._max = max_entries
+        self._data: OrderedDict[tuple, tuple[float, object]] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def get(self, key: tuple) -> object | None:
+        with self._lock:
+            hit = self._data.get(key)
+            if hit is None:
+                return None
+            deadline, value = hit
+            if deadline <= time.monotonic():
+                del self._data[key]
+                return None
+            self._data.move_to_end(key)
+            return value
+
+    def put(self, key: tuple, value: object, ttl_seconds: float) -> None:
+        with self._lock:
+            self._data[key] = (time.monotonic() + ttl_seconds, value)
+            self._data.move_to_end(key)
+            while len(self._data) > self._max:
+                self._data.popitem(last=False)
+
+    def drop(self, key: tuple) -> None:
+        with self._lock:
+            self._data.pop(key, None)
+
+    def drop_prefix(self, scope: str, prefix: str) -> None:
+        with self._lock:
+            for k in [k for k in self._data if k[0] == scope and str(k[-1]).startswith(prefix)]:
+                del self._data[k]
+
+    def clear(self) -> None:
+        with self._lock:
+            self._data.clear()
+
+
+# Opening a thread used to call ``exists`` + ``signBlob`` for every attachment of
+# every event, each time. Signed URLs stay valid for their TTL, so hand out the same
+# one until half of it is gone; existence rarely flips from True, and a missing
+# object may appear soon (no-thread → thread promotion), so misses expire fast.
+_SIGNED_URLS = _TtlCache(20_000)
+_EXISTS = _TtlCache(20_000)
+_EXISTS_HIT_SECONDS = 15 * 60
+_EXISTS_MISS_SECONDS = 20
+
+
+def clear_chat_artifact_caches() -> None:
+    _SIGNED_URLS.clear()
+    _EXISTS.clear()
+
+
+def _storage_scope(cfg: AgentConfig) -> str:
+    backend = resolve_chat_artifact_backend(cfg)
+    if backend == "gcp":
+        return f"gcp:{(cfg.gcp_storage_bucket or '').strip()}"
+    if backend == "azure":
+        return f"azure:{(cfg.azure_storage_container or '').strip()}"
+    return backend
 
 
 def resolve_chat_artifact_backend(cfg: AgentConfig) -> str:
@@ -82,6 +149,8 @@ def put_chat_artifact(
         )
     else:
         logger.warning("Chat artifact upload skipped: no storage backend resolved")
+    if uri:
+        _EXISTS.put((_storage_scope(cfg), key), True, _EXISTS_HIT_SECONDS)
     return uri, key
 
 
@@ -159,11 +228,11 @@ def _gcs_blob_exists(bucket_name: str, blob_name: str) -> bool:
     if not bucket_name.strip() or not blob_name.strip():
         return False
     try:
-        from google.cloud import storage  # type: ignore[import-untyped]
+        from google.cloud import storage  # type: ignore[import-untyped]  # noqa: F401
     except ImportError:
         return False
     try:
-        client = storage.Client()
+        client = gcs._get_default_client()
         bucket = client.bucket(bucket_name.strip())
         blob = bucket.blob(blob_name.strip())
         return bool(blob.exists())
@@ -193,10 +262,10 @@ def _gcs_delete_blob_with_retries(bucket_name: str, blob_name: str) -> bool:
     if not bucket_name.strip() or not blob_name.strip():
         return True
     try:
-        from google.cloud import storage  # type: ignore[import-untyped]
+        from google.cloud import storage  # type: ignore[import-untyped]  # noqa: F401
     except ImportError:
         return False
-    client = storage.Client()
+    client = gcs._get_default_client()
     bucket = client.bucket(bucket_name.strip())
     blob = bucket.blob(blob_name.strip())
     if not blob.exists():
@@ -291,6 +360,23 @@ def promote_orphan_chat_artifact_if_present(
     )
     if source_key == dest_key:
         return
+    try:
+        _promote_orphan(cfg, source_key=source_key, dest_key=dest_key, filename=filename, mime_hint=mime_hint)
+    finally:
+        scope = _storage_scope(cfg)
+        _EXISTS.drop((scope, source_key))
+        _EXISTS.drop((scope, dest_key))
+        _SIGNED_URLS.drop_prefix(scope, source_key)
+
+
+def _promote_orphan(
+    cfg: AgentConfig,
+    *,
+    source_key: str,
+    dest_key: str,
+    filename: str,
+    mime_hint: str | None,
+) -> None:
     backend = resolve_chat_artifact_backend(cfg)
     mime = (mime_hint or "").strip()
     if not mime:
@@ -375,6 +461,9 @@ def delete_chat_artifacts_for_thread(
     if not tid or not aid:
         return 0
     prefix = build_chat_artifact_thread_prefix(agent_id=aid, thread_id=tid, prefix=_managed_prefix(cfg))
+    scope = _storage_scope(cfg)
+    _EXISTS.drop_prefix(scope, prefix)
+    _SIGNED_URLS.drop_prefix(scope, prefix)
     backend = resolve_chat_artifact_backend(cfg)
     if backend == "gcp":
         n = gcs.delete_blobs_with_prefix((cfg.gcp_storage_bucket or "").strip(), prefix)
@@ -399,22 +488,40 @@ def chat_artifact_object_exists(cfg: AgentConfig, object_key: str) -> bool:
         return False
     backend = resolve_chat_artifact_backend(cfg)
     key = object_key.strip()
+    cache_key = (_storage_scope(cfg), key)
+    cached = _EXISTS.get(cache_key)
+    if cached is not None:
+        return bool(cached)
+    found = False
     if backend == "gcp":
-        return _gcs_blob_exists((cfg.gcp_storage_bucket or "").strip(), key)
-    if backend == "azure":
-        return _azure_blob_exists(
+        found = _gcs_blob_exists((cfg.gcp_storage_bucket or "").strip(), key)
+    elif backend == "azure":
+        found = _azure_blob_exists(
             (cfg.azure_storage_connection_string or "").strip(),
             (cfg.azure_storage_container or "").strip(),
             key,
         )
-    return False
+    _EXISTS.put(cache_key, found, _EXISTS_HIT_SECONDS if found else _EXISTS_MISS_SECONDS)
+    return found
 
 
 def sign_chat_artifact_read_url(cfg: AgentConfig, object_key: str) -> str | None:
+    """Signed read URL for ``object_key``; reused while at least half its TTL is left."""
     key = (object_key or "").strip()
     if not key:
         return None
     ttl = max(1, int(getattr(cfg, "chat_artifact_signed_url_ttl_minutes", 60) or 60))
+    cache_key = (_storage_scope(cfg), (cfg.chat_storage_service or "").strip().lower(), ttl, key)
+    cached = _SIGNED_URLS.get(cache_key)
+    if isinstance(cached, str):
+        return cached
+    url = _sign_chat_artifact_read_url_uncached(cfg, key, ttl)
+    if url:
+        _SIGNED_URLS.put(cache_key, url, ttl * 60 / 2)
+    return url
+
+
+def _sign_chat_artifact_read_url_uncached(cfg: AgentConfig, key: str, ttl: int) -> str | None:
     # Managed storage runs as the tenant SA (no JSON key). Sign via iam.signBlob,
     # and only for keys already under the org prefix the SA is allowed to read.
     if (cfg.chat_storage_service or "").strip().lower() == "dooers":

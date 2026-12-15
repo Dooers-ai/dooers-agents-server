@@ -51,6 +51,7 @@ def test_iam_signed_url_uses_runtime_token_and_email(monkeypatch):
     monkeypatch.setitem(sys.modules, "google.cloud", cloud)
     monkeypatch.setitem(sys.modules, "google.cloud.storage", storage)
 
+    gcs.reset_clients()
     url = gcs.generate_signed_get_url_via_iam("dooers-agents-bucket", "agents/org/file.pdf", expiration_minutes=15)
 
     assert url == "https://signed.example/obj"
@@ -62,3 +63,4 @@ def test_iam_signed_url_uses_runtime_token_and_email(monkeypatch):
     assert kwargs["access_token"] == "runtime-token"
     assert kwargs["version"] == "v4"
     assert kwargs["method"] == "GET"
+    gcs.reset_clients()

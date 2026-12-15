@@ -3,13 +3,63 @@
 from __future__ import annotations
 
 import logging
+import threading
 from datetime import timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from google.cloud.storage import Client  # noqa: F401
 
 logger = logging.getLogger(__name__)
+
+# One client and one credential per process. Building ``storage.Client()`` runs
+# ``google.auth.default()`` (metadata server round trips) and a fresh credential
+# must be refreshed before use, so creating them per blob made every attachment
+# cost several extra HTTP calls. Both are safe to share across worker threads.
+_clients_lock = threading.Lock()
+_default_client: Any = None
+_iam_credentials: Any = None
+_iam_client: Any = None
+
+
+def reset_clients() -> None:
+    """Drop the cached clients (tests, or after a credentials change)."""
+    global _default_client, _iam_credentials, _iam_client
+    with _clients_lock:
+        _default_client = None
+        _iam_credentials = None
+        _iam_client = None
+
+
+def _get_default_client() -> Any:
+    global _default_client
+    from google.cloud import storage  # type: ignore[import-untyped]
+
+    client = _default_client
+    if client is not None:
+        return client
+    with _clients_lock:
+        if _default_client is None:
+            _default_client = storage.Client()
+        return _default_client
+
+
+def _get_iam_signer() -> tuple[Any, Any]:
+    """Return ``(client, credentials)`` with a valid access token for ``signBlob``."""
+    global _iam_credentials, _iam_client
+    import google.auth
+    from google.auth.transport import requests as google_auth_requests
+    from google.cloud import storage
+
+    with _clients_lock:
+        if _iam_credentials is None:
+            source, _ = google.auth.default(scopes=["https://www.googleapis.com/auth/cloud-platform"])
+            _iam_credentials = source
+            _iam_client = storage.Client(credentials=source)
+        source = _iam_credentials
+        if not getattr(source, "token", None) or not getattr(source, "valid", False):
+            source.refresh(google_auth_requests.Request())
+        return _iam_client, source
 
 
 def upload_bytes_to_blob_name(
@@ -22,12 +72,12 @@ def upload_bytes_to_blob_name(
     if not bucket_name.strip() or not blob_name.strip():
         return None
     try:
-        from google.cloud import storage  # type: ignore[import-untyped]
+        from google.cloud import storage  # type: ignore[import-untyped]  # noqa: F401
     except ImportError:
         logger.warning("google-cloud-storage is not installed; skipping GCS upload")
         return None
     try:
-        client = storage.Client()
+        client = _get_default_client()
         bucket = client.bucket(bucket_name.strip())
         blob = bucket.blob(blob_name.strip())
         blob.upload_from_string(data, content_type=content_type or "application/octet-stream")
@@ -48,11 +98,11 @@ def generate_signed_get_url(
     if not bucket_name.strip() or not blob_name.strip():
         return None
     try:
-        from google.cloud import storage  # type: ignore[import-untyped]
+        from google.cloud import storage  # type: ignore[import-untyped]  # noqa: F401
     except ImportError:
         return None
     try:
-        client = storage.Client()
+        client = _get_default_client()
         bucket = client.bucket(bucket_name.strip())
         blob = bucket.blob(blob_name.strip())
         return blob.generate_signed_url(
@@ -80,21 +130,17 @@ def generate_signed_get_url_via_iam(
     if not bucket_name.strip() or not blob_name.strip():
         return None
     try:
-        import google.auth
-        from google.auth.transport import requests as google_auth_requests
-        from google.cloud import storage
+        import google.auth  # noqa: F401
+        from google.cloud import storage  # noqa: F401
     except ImportError:
         logger.warning("google-cloud-storage is not installed; skipping IAM signed URL")
         return None
     try:
-        source, _ = google.auth.default(scopes=["https://www.googleapis.com/auth/cloud-platform"])
-        if not getattr(source, "token", None) or not getattr(source, "valid", False):
-            source.refresh(google_auth_requests.Request())
+        client, source = _get_iam_signer()
         email = getattr(source, "service_account_email", None) or ""
         if not email or email == "default":
             logger.warning("GCS IAM signed URL skipped: runtime SA email unavailable")
             return None
-        client = storage.Client(credentials=source)
         blob = client.bucket(bucket_name.strip()).blob(blob_name.strip())
         return blob.generate_signed_url(
             version="v4",
@@ -115,11 +161,11 @@ def delete_blobs_with_prefix(bucket_name: str, prefix: str) -> int:
     if not bn or not pfx:
         return 0
     try:
-        from google.cloud import storage  # type: ignore[import-untyped]
+        from google.cloud import storage  # type: ignore[import-untyped]  # noqa: F401
     except ImportError:
         return 0
     try:
-        client = storage.Client()
+        client = _get_default_client()
         bucket = client.bucket(bn)
         n = 0
         for blob in bucket.list_blobs(prefix=pfx):
@@ -155,11 +201,11 @@ def copy_blob_same_bucket(
     if src == dst:
         return f"gs://{bn}/{dst}"
     try:
-        from google.cloud import storage  # type: ignore[import-untyped]
+        from google.cloud import storage  # type: ignore[import-untyped]  # noqa: F401
     except ImportError:
         return None
     try:
-        client = storage.Client()
+        client = _get_default_client()
         bucket = client.bucket(bn)
         source_blob = bucket.blob(src)
         if not source_blob.exists():
@@ -178,11 +224,11 @@ def download_bytes(bucket_name: str, blob_name: str) -> bytes | None:
     if not bucket_name.strip() or not blob_name.strip():
         return None
     try:
-        from google.cloud import storage  # type: ignore[import-untyped]
+        from google.cloud import storage  # type: ignore[import-untyped]  # noqa: F401
     except ImportError:
         return None
     try:
-        client = storage.Client()
+        client = _get_default_client()
         bucket = client.bucket(bucket_name.strip())
         blob = bucket.blob(blob_name.strip())
         if not blob.exists():
