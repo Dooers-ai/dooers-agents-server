@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from concurrent.futures import ThreadPoolExecutor
 
 from dooers.agents.server.config import AgentConfig
 from dooers.agents.server.protocol.models import Thread, ThreadEvent
@@ -15,6 +17,24 @@ from dooers.agents.server.storage.chat_artifacts import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Signing touches the network (``exists`` + IAM ``signBlob``) and the storage SDKs
+# are blocking. Running them on the event loop froze every WebSocket of the
+# replica while one thread with many attachments was being opened, so they run
+# here, in parallel, and the loop stays free.
+_HYDRATE_WORKERS = 16
+_executor: ThreadPoolExecutor | None = None
+
+
+def _get_executor() -> ThreadPoolExecutor:
+    global _executor
+    if _executor is None:
+        _executor = ThreadPoolExecutor(max_workers=_HYDRATE_WORKERS, thread_name_prefix="chat-artifact-sign")
+    return _executor
+
+
+def _needs_hydration(part: object) -> bool:
+    return getattr(part, "type", None) in ("image", "audio", "document", "video") and bool(getattr(part, "ref_id", None))
 
 
 def _default_filename_for_part(part_type: str, filename: str | None) -> str:
@@ -88,11 +108,28 @@ async def hydrate_thread_events(
         return events
     aid = thread.agent_id
     tid = thread.id
+    jobs: list[tuple[int, int, object]] = [
+        (i, j, part) for i, ev in enumerate(events) for j, part in enumerate(ev.content or []) if _needs_hydration(part)
+    ]
+    if not jobs:
+        return events
+    loop = asyncio.get_running_loop()
+    executor = _get_executor()
+    results = await asyncio.gather(*(loop.run_in_executor(executor, _hydrate_parts_safe, cfg, part, aid, tid) for _, _, part in jobs))
+    replaced: dict[tuple[int, int], object] = {(i, j): new for (i, j, _), new in zip(jobs, results, strict=True)}
     out: list[ThreadEvent] = []
-    for ev in events:
-        if not ev.content:
+    for i, ev in enumerate(events):
+        if not ev.content or not any((i, j) in replaced for j in range(len(ev.content))):
             out.append(ev)
             continue
-        new_parts = [_hydrate_media_part(cfg, p, agent_id=aid, thread_id=tid) for p in ev.content]
+        new_parts = [replaced.get((i, j), p) for j, p in enumerate(ev.content)]
         out.append(ev.model_copy(update={"content": new_parts}))
     return out
+
+
+def _hydrate_parts_safe(cfg: AgentConfig, part: object, agent_id: str, thread_id: str) -> object:
+    try:
+        return _hydrate_media_part(cfg, part, agent_id=agent_id, thread_id=thread_id)
+    except Exception:
+        logger.exception("Chat artifact hydrate failed for thread=%s", thread_id)
+        return part

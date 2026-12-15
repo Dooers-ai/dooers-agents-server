@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.41.1] — 2026-12-15
+
+### Fixed
+- Opening a thread no longer freezes the agent. Signing attachment URLs (`exists` + IAM `signBlob`)
+  ran blocking storage calls on the event loop, one attachment at a time, so a thread with many files
+  stalled every WebSocket of the replica (connects timed out, uploads waited, threads did not load).
+  Hydration now runs in a worker pool, in parallel; the storage client and the signing credential are
+  built once per process; signed URLs are reused while half of their TTL is left, and `exists` results
+  are cached (hits 15 min, misses 20 s; promotion and thread delete clear them).
+- `chat_upload` writes the durable copy off the event loop.
+
 ## [0.41.0] — 2026-12-14
 
 ### Added

@@ -261,7 +261,8 @@ class AgentServer:
         if not chat_storage_service_ready(cfg):
             return out
         try:
-            uri, object_key = put_chat_artifact(
+            uri, object_key = await asyncio.to_thread(
+                put_chat_artifact,
                 cfg,
                 data=data,
                 content_type=mime_type,
