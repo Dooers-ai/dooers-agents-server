@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.42.0] — 2026-12-18
+
+### Added
+- `whatsapp_thread_id(e164, instance_id=None, agent_id=None)`: with `instance_id` and `agent_id`, the id is
+  `wa:inst:{instance_id}:agent:{agent_id}:{+E164}`, one thread per agent. A WhatsApp number delivers each
+  message to every agent with a webhook on it; when those agents share a runtime, the id without the agent
+  belonged to the first agent only, and the SDK refused the message for the others ("Thread ... belongs to
+  different agent"). Without `agent_id` the id does not change.
+
 ## [0.41.1] — 2026-12-15
 
 ### Fixed

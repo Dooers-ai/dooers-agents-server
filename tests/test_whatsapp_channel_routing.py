@@ -22,6 +22,25 @@ def test_whatsapp_thread_id_legacy_unchanged():
     assert whatsapp_thread_id("+5511981049497") == f"wa:{n}"
 
 
+def test_whatsapp_thread_id_scoped_by_agent_on_the_instance():
+    n = normalize_e164("5511981049497")
+    inst = "9b2b5c4e-0e2a-4a3f-8c1d-1a0e7f2b3c4d"
+    got = whatsapp_thread_id("5511981049497", instance_id=inst, agent_id="agent-a")
+    assert got == f"wa:inst:{inst}:agent:agent-a:{n}"
+
+
+def test_whatsapp_thread_id_two_agents_on_one_number_get_two_threads():
+    inst = "9b2b5c4e-0e2a-4a3f-8c1d-1a0e7f2b3c4d"
+    a = whatsapp_thread_id("5511981049497", instance_id=inst, agent_id="agent-a")
+    b = whatsapp_thread_id("5511981049497", instance_id=inst, agent_id="agent-b")
+    assert a != b
+
+
+def test_whatsapp_thread_id_agent_without_instance_keeps_legacy():
+    n = normalize_e164("5511981049497")
+    assert whatsapp_thread_id("5511981049497", agent_id="agent-a") == f"wa:{n}"
+
+
 def _ctx(*, channel: str, channel_meta: dict | None = None) -> HandlerContext:
     return HandlerContext(
         handler=_dummy_handler,
