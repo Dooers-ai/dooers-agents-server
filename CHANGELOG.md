@@ -14,6 +14,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   belonged to the first agent only, and the SDK refused the message for the others ("Thread ... belongs to
   different agent"). Without `agent_id` the id does not change.
 
+## [0.41.2] — 2026-12-18
+
+### Fixed
+- Analytics reach Core again for runtimes that do not set `analytics_webhook_url`. The default was
+  `https://api.dooers.ai/api/webhooks/analytics`: no `/v2`, so Core answered 404 and every batch was
+  lost, and always prod, even for runtimes deployed against dev. The default is now
+  `AGENT_CORE_BASE_URL` + `/api/v2/webhooks/analytics`. An explicit URL still wins.
+
 ## [0.41.1] — 2026-12-15
 
 ### Fixed

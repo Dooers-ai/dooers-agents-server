@@ -1,4 +1,6 @@
-ANALYTICS_WEBHOOK_URL = "https://api.dooers.ai/api/webhooks/analytics"
+# Path of the analytics webhook on Core. The URL is AGENT_CORE_BASE_URL + this path, so a
+# runtime posts to the Core it was deployed for (prod or dev).
+ANALYTICS_WEBHOOK_PATH = "/api/v2/webhooks/analytics"
 ANALYTICS_BATCH_SIZE = 10
 ANALYTICS_FLUSH_INTERVAL = 5.0  # seconds
 
