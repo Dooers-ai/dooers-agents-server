@@ -47,7 +47,7 @@ from dooers.agents.server.runs import RunRegistry
 from dooers.agents.server.settings import (
     ANALYTICS_BATCH_SIZE,
     ANALYTICS_FLUSH_INTERVAL,
-    ANALYTICS_WEBHOOK_URL,
+    ANALYTICS_WEBHOOK_PATH,
 )
 from dooers.agents.server.storage.chat_upload_file_policy import (
     PERSIST_CHAT_ATTACHMENTS_FIELD,
@@ -102,6 +102,18 @@ def _build_persistence(config: AgentConfig) -> Persistence:
         table_prefix=config.database_table_prefix,
         on_settings_updated=config.on_settings_updated,
     )
+
+
+def analytics_webhook_url(configured: str | None, core_url: str) -> str:
+    """The configured webhook, else the analytics path on the agent's Core.
+
+    Up to 0.41 the default was a fixed ``https://api.dooers.ai/api/webhooks/analytics``: no
+    ``/v2`` (Core answered 404) and always prod, even for runtimes deployed against dev.
+    """
+    explicit = (configured or "").strip()
+    if explicit:
+        return explicit
+    return f"{core_url.rstrip('/')}{ANALYTICS_WEBHOOK_PATH}"
 
 
 class AgentServer:
@@ -312,15 +324,15 @@ class AgentServer:
             batch_size = self._config.analytics_batch_size or ANALYTICS_BATCH_SIZE
             flush_interval = self._config.analytics_flush_interval or ANALYTICS_FLUSH_INTERVAL
 
-            webhook_url = self._config.analytics_webhook_url or ANALYTICS_WEBHOOK_URL
+            analytics_core_url = (self._config.agent_core_base_url or "").strip().rstrip("/") or core_base_url()
             self._analytics_collector = AnalyticsCollector(
-                webhook_url=webhook_url,
+                webhook_url=analytics_webhook_url(self._config.analytics_webhook_url, analytics_core_url),
                 registry=self._registry,
                 subscriptions=self._analytics_subscriptions,
                 batch_size=batch_size,
                 flush_interval=flush_interval,
                 persistence=self._persistence,
-                core_base_url=(self._config.agent_core_base_url or "").strip() or core_base_url(),
+                core_base_url=analytics_core_url,
             )
             await self._analytics_collector.start()
 
