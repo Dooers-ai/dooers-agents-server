@@ -15,6 +15,7 @@ EventType = Literal[
     "form",
     "form.response",
     "chart",
+    "carousel",
     "thread.update",
     "connector.interaction",
 ]

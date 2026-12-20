@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.42.0] — 2026-12-20
+
+### Added
+- `send.carousel(items=[...], message="")` sends one durable `carousel` event with 1–20 ordered
+  cards; `send.card(title, variant=..., **fields)` builds one (a priced card defaults to `product`,
+  others to `generic`). Variants: product, image, article, profile, place, generic. Cards are data
+  only: every link and image must be a public HTTPS URL without credentials, and the payload is
+  validated before it is stored, broadcast and replayed. See `docs/carousel.md`.
+- `carousel` joins the event types; metrics record the card count.
+
 ## [0.41.2] — 2026-12-18
 
 ### Fixed

@@ -26,6 +26,7 @@ from dooers.agents.server.handlers.incoming import AgentIncoming
 from dooers.agents.server.handlers.memory import AgentMemory
 from dooers.agents.server.handlers.send import AgentEvent, AgentSend
 from dooers.agents.server.persistence.base import Persistence
+from dooers.agents.server.protocol.carousel import CarouselEventData
 from dooers.agents.server.protocol.models import (
     AudioPart,
     ChatContext,
@@ -1143,18 +1144,23 @@ class HandlerPipeline:
                 workspace_id=context.workspace_id,
             )
 
-        elif event.send_type == "chart":
+        elif event.send_type in ("chart", "carousel"):
             event_id = _generate_id()
-            chart_payload = WireS2C_ChartEventData(**event.data).model_dump(exclude_unset=True)
+            if event.send_type == "carousel":
+                payload = CarouselEventData.model_validate(event.data).model_dump(exclude_none=True)
+                metrics = {"type": "carousel", "count": len(payload["items"])}
+            else:
+                payload = WireS2C_ChartEventData(**event.data).model_dump(exclude_unset=True)
+                metrics = {"type": "chart", "chart_type": payload.get("chart_type")}
             thread_event = ThreadEvent(
                 id=event_id,
                 thread_id=thread_id,
                 run_id=current_run_id,
-                type="chart",
+                type=event.send_type,
                 actor="assistant",
                 author=event.data.get("author") or self._assistant_name,
                 content=None,
-                data=chart_payload,
+                data=payload,
                 created_at=event_now,
             )
             await self._persistence.create_event(thread_event)
@@ -1173,7 +1179,7 @@ class HandlerPipeline:
                 user_id=context.user.user_id,
                 run_id=current_run_id,
                 event_id=event_id,
-                data={"type": "chart", "chart_type": chart_payload.get("chart_type")},
+                data=metrics,
                 organization_id=context.organization_id,
                 workspace_id=context.workspace_id,
             )
