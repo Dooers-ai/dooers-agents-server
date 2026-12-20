@@ -2,6 +2,8 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from ..protocol.carousel import CardVariant, CarouselCard, CarouselEventData
+
 
 @dataclass
 class AgentEvent:
@@ -551,6 +553,22 @@ class AgentSend:
                 "size": size,
             },
         )
+
+    @staticmethod
+    def card(
+        title: str, *, variant: CardVariant | None = None, image_url: str | None = None, **fields: Any
+    ) -> dict[str, Any]:
+        """Use a product layout by default for priced items, generic otherwise."""
+        if variant is None:
+            variant = "product" if fields.get("price") is not None else "generic"
+        return CarouselCard(title=title, variant=variant, image_url=image_url, **fields).model_dump(
+            exclude_none=True
+        )
+
+    def carousel(self, *, items: list[dict[str, Any]], message: str = "") -> AgentEvent:
+        """Send one to twenty ordered cards in a single durable chat event."""
+        payload = CarouselEventData.model_validate({"items": items, "message": message})
+        return AgentEvent(send_type="carousel", data=payload.model_dump(exclude_none=True))
 
     @staticmethod
     def chart_series(
