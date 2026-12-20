@@ -623,7 +623,7 @@ wheels = [
 
 [[package]]
 name = "dooers-agents-server"
-version = "0.41.2"
+version = "0.42.0"
 source = { editable = "." }
 dependencies = [
     { name = "aiosqlite" },
