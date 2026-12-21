@@ -103,3 +103,34 @@ async def test_memory_author_columns_and_sharing_sql(persistence):
     assert bruno.can_modify(seen[0], manager=False) is False
     assert ana.can_modify(seen[0], manager=False) is True
     assert bruno.can_modify(seen[0], manager=True) is True
+
+
+async def test_skill_store_sql(persistence):
+    from dooers.agents.server.features.skills import AgentSkills, PostgresSkillStore, SkillError
+
+    store = PostgresSkillStore(persistence)
+    await store.migrate()
+    await store.migrate()  # idempotent
+    try:
+        ana = AgentSkills(store, MemoryOwner("a1", "o1", "w1", "ana", "Ana"))
+        bob = AgentSkills(store, MemoryOwner("a1", "o1", "w1", "bob"))
+        skill, created = await ana.save("Atas", "atas de reunião", "1. Liste decisões\n2. Donos")
+        again, created_again = await ana.save("ATAS", "atas de reunião do time", "1. Decisões")
+        assert created and not created_again and again.id == skill.id and again.body == "1. Decisões"
+        assert await bob.list() == []
+        shared = await ana.share(skill.id)
+        assert shared is not None and shared.scope == "workspace" and shared.user_id == ""
+        assert [s.id for s in await bob.catalog()] == [skill.id]
+        await ana.update(skill.id, enabled=False)
+        assert await bob.catalog() == [] and await bob.load(skill.id) is None
+        await ana.update(skill.id, enabled=True, name="Atas de reunião")
+        loaded = await bob.load(skill.id)
+        assert loaded is not None and (await bob.get(skill.id)).use_count == 1
+        outra, _ = await ana.save("Outra", "x", "y")
+        await ana.save("Terceira", "x", "y")
+        with pytest.raises(SkillError):
+            await ana.update(outra.id, name="terceira")
+        assert await ana.delete(skill.id) is True and await bob.get(skill.id) is None
+    finally:
+        async with persistence._pool.acquire() as conn:
+            await conn.execute(f"DROP TABLE IF EXISTS {persistence._prefix}skills")

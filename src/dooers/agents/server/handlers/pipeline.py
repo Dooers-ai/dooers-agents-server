@@ -79,6 +79,8 @@ if TYPE_CHECKING:
     from dooers.agents.server.features.memory.store import MemoryStore
     from dooers.agents.server.features.settings.broadcaster import SettingsBroadcaster
     from dooers.agents.server.features.settings.models import SettingsSchema
+    from dooers.agents.server.features.skills.api import SkillNotifier
+    from dooers.agents.server.features.skills.store import SkillStore
     from dooers.agents.server.runs import ActiveRun, RunRegistry
     from dooers.agents.server.upload_store import UploadStore
 
@@ -247,10 +249,14 @@ class HandlerPipeline:
         run_registry: RunRegistry | None = None,
         memory_store: MemoryStore | None = None,
         memory_notifier: MemoryNotifier | None = None,
+        skill_store: SkillStore | None = None,
+        skill_notifier: SkillNotifier | None = None,
     ):
         self._run_registry = run_registry
         self._memory_store = memory_store
         self._memory_notifier = memory_notifier
+        self._skill_store = skill_store
+        self._skill_notifier = skill_notifier
         self._persistence = persistence
         self._broadcast_callback = broadcast_callback
         self._analytics_collector = analytics_collector
@@ -1484,7 +1490,10 @@ class HandlerPipeline:
             thread_id=thread_id,
             event_id=event_id,
         )
-        return AgentMemory(thread_id=thread_id, persistence=self._persistence, long_term=long_term)
+        from dooers.agents.server.features.skills.api import AgentSkills
+
+        skills = AgentSkills(self._skill_store, owner, notifier=self._skill_notifier, thread_id=thread_id)
+        return AgentMemory(thread_id=thread_id, persistence=self._persistence, long_term=long_term, skills=skills)
 
     # --- streaming ----------------------------------------------------------------------
 

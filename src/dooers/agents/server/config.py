@@ -143,6 +143,8 @@ class AgentConfig:
 
     #: Long-term memory (``memory.long_term`` + ``memory.*`` frames). Needs a SQL backend.
     memory_enabled: bool = field(default_factory=lambda: _env_bool("AGENT_MEMORY_ENABLED", True))
+    #: Skills people add to this agent (``memory.skills`` + ``skill.*`` frames). Needs a SQL backend.
+    skills_enabled: bool = field(default_factory=lambda: _env_bool("AGENT_SKILLS_ENABLED", True))
     #: Turns of one WebSocket connection that may run at the same time. Turns of the SAME thread
     #: always run one after the other; different threads run in parallel up to this limit
     #: (``AGENT_MAX_PARALLEL_TURNS``). 1 restores the old one-turn-at-a-time behaviour.

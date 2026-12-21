@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 from dooers.agents.server.features.analytics.models import AnalyticsEventPayload
 from dooers.agents.server.features.memory.models import MemoryPreferences, MemoryRecord
 from dooers.agents.server.features.settings.models import SettingsField, SettingsFieldGroup
+from dooers.agents.server.features.skills.models import SkillRecord
 from dooers.agents.server.protocol.models import (
     ChatContext,
     Run,
@@ -368,6 +369,56 @@ class C2S_MemoryPrefsUpdate(BaseModel):
     payload: MemoryPrefsUpdatePayload
 
 
+class C2S_SkillList(BaseModel):
+    id: str
+    type: Literal["skill.list"] = "skill.list"
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class SkillCreatePayload(BaseModel):
+    """Either ``name`` + ``description`` + ``body``, or ``markdown`` (an uploaded ``.md`` skill file)."""
+
+    name: str | None = None
+    description: str | None = None
+    body: str | None = None
+    markdown: str | None = None
+    #: Uploaded file name, used as the name when the file has no front matter.
+    filename: str | None = None
+    scope: Literal["user", "workspace"] = "user"
+
+
+class C2S_SkillCreate(BaseModel):
+    id: str
+    type: Literal["skill.create"] = "skill.create"
+    payload: SkillCreatePayload
+
+
+class SkillUpdatePayload(BaseModel):
+    skill_id: str
+    name: str | None = None
+    description: str | None = None
+    body: str | None = None
+    enabled: bool | None = None
+    #: ``"workspace"`` shares a personal skill with the workspace members (explicit action).
+    scope: Literal["workspace"] | None = None
+
+
+class C2S_SkillUpdate(BaseModel):
+    id: str
+    type: Literal["skill.update"] = "skill.update"
+    payload: SkillUpdatePayload
+
+
+class SkillDeletePayload(BaseModel):
+    skill_id: str
+
+
+class C2S_SkillDelete(BaseModel):
+    id: str
+    type: Literal["skill.delete"] = "skill.delete"
+    payload: SkillDeletePayload
+
+
 class C2S_Ping(BaseModel):
     id: str
     type: Literal["ping"] = "ping"
@@ -402,6 +453,10 @@ ClientToServer = Annotated[
     | C2S_MemoryDelete
     | C2S_MemoryPrefsGet
     | C2S_MemoryPrefsUpdate
+    | C2S_SkillList
+    | C2S_SkillCreate
+    | C2S_SkillUpdate
+    | C2S_SkillDelete
     | C2S_Ping,
     Field(discriminator="type"),
 ]
@@ -646,6 +701,44 @@ class S2C_MemoryPrefs(BaseModel):
     payload: MemoryPrefsPayload
 
 
+class SkillListResultPayload(BaseModel):
+    #: Skills added to this agent (personal + workspace). Skills built into the agent's image are
+    #: never listed.
+    skills: list[SkillRecord]
+    #: False when the agent has no skills store (or the user is a guest).
+    available: bool = True
+    #: True when this user may edit/delete any ``workspace`` skill.
+    can_manage_workspace: bool = False
+    #: True when the conversation has a workspace (sharing is possible).
+    in_workspace: bool = False
+
+
+class S2C_SkillListResult(BaseModel):
+    id: str
+    type: Literal["skill.list.result"] = "skill.list.result"
+    payload: SkillListResultPayload
+
+
+class SkillUpsertPayload(BaseModel):
+    skill: SkillRecord
+
+
+class S2C_SkillUpsert(BaseModel):
+    id: str
+    type: Literal["skill.upsert"] = "skill.upsert"
+    payload: SkillUpsertPayload
+
+
+class SkillDeletedPayload(BaseModel):
+    skill_id: str
+
+
+class S2C_SkillDeleted(BaseModel):
+    id: str
+    type: Literal["skill.deleted"] = "skill.deleted"
+    payload: SkillDeletedPayload
+
+
 class S2C_Pong(BaseModel):
     id: str
     type: Literal["pong"] = "pong"
@@ -673,5 +766,8 @@ ServerToClient = (
     | S2C_MemoryUpsert
     | S2C_MemoryDeleted
     | S2C_MemoryPrefs
+    | S2C_SkillListResult
+    | S2C_SkillUpsert
+    | S2C_SkillDeleted
     | S2C_Pong
 )
