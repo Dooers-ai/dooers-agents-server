@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.43.0] — 2026-12-21
+
+### Added
+- Skills that people add to one agent. `memory.skills` (`AgentSkills`) lists, loads, saves,
+  updates, shares and deletes them; they live in the agent's database (`{prefix}skills`), scoped
+  like long-term memory: personal to one person, or shared with the workspace. Whatever the agent
+  saves is personal; moving a skill to the workspace is always a person's action (`share`).
+  Personal skill: its owner edits it; workspace skill: managers and its author.
+- `catalog()` gives the enabled skills for the prompt (name + description, at most 40);
+  `load(skill_id)` returns the instructions and counts the use. Disabled skills stay listed but
+  leave the catalog.
+- Skills move between agents as `.md` files: `skill_to_markdown` / `parse_skill_markdown`
+  (front matter `name` + `description`, then the instructions; Anthropic `SKILL.md` files load).
+  Names are unique per scope (saving the same name updates it); instructions up to 20,000
+  characters; content that looks like an API key, token or private key is refused.
+- Frames `skill.list` / `skill.create` (fields or `markdown` upload) / `skill.update` (edit,
+  enable/disable, `scope: "workspace"` to share) / `skill.delete`, and `skill.list.result` /
+  `skill.upsert` / `skill.deleted` to the owner's sockets (or the whole workspace). Skills built
+  into an agent's image are never listed. `AGENT_SKILLS_ENABLED=false` turns the feature off.
+  See `docs/skills.md`.
+
 ## [0.42.0] — 2026-12-20
 
 ### Added

@@ -228,6 +228,41 @@ def make_memory_notifier(registry: ConnectionRegistry):
     return notify
 
 
+def make_skill_notifier(registry: ConnectionRegistry):
+    """``skill.upsert`` / ``skill.deleted`` to the owner's sockets (or the whole workspace)."""
+    from dooers.agents.server.protocol.frames import (
+        S2C_SkillDeleted,
+        S2C_SkillUpsert,
+        SkillDeletedPayload,
+        SkillUpsertPayload,
+    )
+
+    async def notify(action: str, record: Any, user_id: str | None) -> None:
+        if record is None:
+            return
+        if record.scope == "workspace":
+            recipients = [
+                ws
+                for ws in registry.get_connections(record.agent_id)
+                if (session := registry.session_for(ws)) is not None and session.workspace_id == record.workspace_id
+            ]
+        else:
+            recipients = [
+                ws
+                for ws in registry.connections_for_user(record.agent_id, record.user_id)
+                if (session := registry.session_for(ws)) is not None and session.workspace_id == record.workspace_id
+            ]
+        if not recipients:
+            return
+        if action == "deleted":
+            frame: Any = S2C_SkillDeleted(id=_generate_id(), payload=SkillDeletedPayload(skill_id=record.id))
+        else:
+            frame = S2C_SkillUpsert(id=_generate_id(), payload=SkillUpsertPayload(skill=record))
+        await registry.send_to(recipients, serialize_frame(frame))
+
+    return notify
+
+
 class BroadcastManager:
     def __init__(
         self,

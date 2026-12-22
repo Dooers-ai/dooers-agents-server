@@ -5,6 +5,7 @@ from dooers.agents.server.protocol.models import Thread, ThreadArtifact, ThreadE
 
 if TYPE_CHECKING:
     from dooers.agents.server.features.memory.api import LongTermMemory
+    from dooers.agents.server.features.skills.api import AgentSkills
     from dooers.agents.server.persistence.base import EventOrder, Persistence
 
 # openai: plain string per message (legacy).
@@ -31,6 +32,7 @@ class AgentMemory:
 
     * ``memory.get_history(...)`` — this conversation.
     * ``memory.long_term`` — what the agent remembers about this user/workspace across threads.
+    * ``memory.skills`` — playbooks people added to this agent (personal + workspace).
 
     ``long_term`` is always present; check ``.available`` (no database feature, guest users and
     dispatch without a user leave it unavailable). Reminders and scheduled work live in the Dooers
@@ -43,6 +45,7 @@ class AgentMemory:
         persistence: "Persistence",
         *,
         long_term: "LongTermMemory | None" = None,
+        skills: "AgentSkills | None" = None,
     ):
         self._thread_id = thread_id
         self._persistence = persistence
@@ -52,6 +55,12 @@ class AgentMemory:
 
             long_term = LongTermMemory(None, MemoryOwner(agent_id=""))
         self.long_term = long_term
+        if skills is None:
+            from dooers.agents.server.features.memory.models import MemoryOwner
+            from dooers.agents.server.features.skills.api import AgentSkills
+
+            skills = AgentSkills(None, MemoryOwner(agent_id=""))
+        self.skills = skills
 
     @property
     def thread_id(self) -> str:

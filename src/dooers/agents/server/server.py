@@ -12,6 +12,7 @@ from dooers.agents.server.broadcast import (
     BroadcastManager,
     PipelineBroadcaster,
     make_memory_notifier,
+    make_skill_notifier,
 )
 from dooers.agents.server.config import AgentConfig
 from dooers.agents.server.database import SqlDatabase
@@ -25,6 +26,8 @@ from dooers.agents.server.features.memory.models import MemoryOwner, MemoryRecor
 from dooers.agents.server.features.memory.store import MemoryStore, PostgresMemoryStore
 from dooers.agents.server.features.settings.agent_settings import AgentSettings
 from dooers.agents.server.features.settings.broadcaster import SettingsBroadcaster
+from dooers.agents.server.features.skills.models import SkillRecord
+from dooers.agents.server.features.skills.store import PostgresSkillStore, SkillStore
 from dooers.agents.server.handlers.content_policy import normalize_allowed_content_types
 from dooers.agents.server.handlers.memory import AgentMemory
 from dooers.agents.server.handlers.pipeline import HandlerContext, HandlerPipeline
@@ -152,6 +155,8 @@ class AgentServer:
         self._instance_id = f"agent-{uuid.uuid4().hex[:12]}"
         self._pipeline_broadcaster: PipelineBroadcaster | None = None
         self._memory_notify_impl = make_memory_notifier(self._registry)
+        self._skill_store: SkillStore | None = None
+        self._skill_notify_impl = make_skill_notifier(self._registry)
 
     async def _hydrate_thread_events_impl(
         self,
@@ -452,6 +457,8 @@ class AgentServer:
             run_registry=self._run_registry,
             memory_store=self._memory_store,
             memory_notifier=self._notify_memory,
+            skill_store=self._skill_store,
+            skill_notifier=self._notify_skill,
             pipeline_broadcaster=self._pipeline_broadcaster,
         )
 
@@ -911,6 +918,8 @@ class AgentServer:
             run_registry=self._run_registry,
             memory_store=self._memory_store,
             memory_notifier=self._notify_memory,
+            skill_store=self._skill_store,
+            skill_notifier=self._notify_skill,
         )
 
     async def _init_long_term_features(self, persistence: Persistence) -> None:
@@ -926,11 +935,24 @@ class AgentServer:
                 self._memory_store = store
             except Exception:  # noqa: BLE001 — degrade, never block boot
                 logger.exception("[agents] long-term memory migration failed; feature disabled")
+        if self._config.skills_enabled:
+            skill_store = PostgresSkillStore(persistence)
+            try:
+                if self._config.database_auto_migrate:
+                    await skill_store.migrate()
+                self._skill_store = skill_store
+            except Exception:  # noqa: BLE001 — degrade, never block boot
+                logger.exception("[agents] skills migration failed; feature disabled")
 
-    def use_stores(self, *, memory_store: MemoryStore | None = None) -> None:
-        """Override the long-term memory store (tests, custom backends). Call before serving traffic."""
+    def use_stores(self, *, memory_store: MemoryStore | None = None, skill_store: SkillStore | None = None) -> None:
+        """Override the long-term memory / skill stores (tests, custom backends). Call before serving traffic."""
         if memory_store is not None:
             self._memory_store = memory_store
+        if skill_store is not None:
+            self._skill_store = skill_store
+
+    async def _notify_skill(self, action: str, record: SkillRecord | None, user_id: str | None) -> None:
+        await self._skill_notify_impl(action, record, user_id)
 
     async def _notify_memory(self, action: str, record: MemoryRecord | None, user_id: str | None) -> None:
         await self._memory_notify_impl(action, record, user_id)

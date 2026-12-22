@@ -48,6 +48,18 @@ from dooers.agents.server.features.settings import (
     apply_chat_llm_override,
     resolve_chat_llm_override,
 )
+from dooers.agents.server.features.skills import (
+    AgentSkills,
+    InMemorySkillStore,
+    PostgresSkillStore,
+    SkillError,
+    SkillRecord,
+    SkillStore,
+    SkillsUnavailableError,
+    format_skill_catalog,
+    parse_skill_markdown,
+    skill_to_markdown,
+)
 from dooers.agents.server.handlers.content_policy import normalize_allowed_content_types
 from dooers.agents.server.handlers.context import AgentContext
 from dooers.agents.server.handlers.incoming import AgentIncoming
@@ -167,6 +179,17 @@ __all__ = [
     "InMemoryMemoryStore",
     "PostgresMemoryStore",
     "format_memories_for_prompt",
+    # Skills
+    "AgentSkills",
+    "InMemorySkillStore",
+    "PostgresSkillStore",
+    "SkillError",
+    "SkillRecord",
+    "SkillStore",
+    "SkillsUnavailableError",
+    "format_skill_catalog",
+    "parse_skill_markdown",
+    "skill_to_markdown",
     # Analytics
     "AnalyticsEvent",
     "AnalyticsEventPayload",
