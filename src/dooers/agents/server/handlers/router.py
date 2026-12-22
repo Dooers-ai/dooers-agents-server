@@ -738,7 +738,12 @@ class Router:
     def _skills_api(self):
         from dooers.agents.server.features.skills.api import AgentSkills
 
-        return AgentSkills(self._skill_store, self._memory_owner(), notifier=self._skill_notifier)
+        return AgentSkills(
+            self._skill_store,
+            self._memory_owner(),
+            notifier=self._skill_notifier,
+            configurator=_can_configure_runtime_settings(self._user, can_configure_settings=self._can_configure_settings),
+        )
 
     async def _skills_guard(self, ws: WebSocketProtocol, frame_id: str):
         if not self._agent_id:
@@ -761,6 +766,7 @@ class Router:
                     skills=await api.list() if available else [],
                     available=available,
                     can_manage_workspace=self._can_manage_workspace_memory(),
+                    can_manage_agent=available and api.configurator,
                     in_workspace=bool(self._workspace_id),
                 ),
             ),
@@ -809,7 +815,12 @@ class Router:
                 ws,
                 frame_id,
                 ok=False,
-                error={"code": "FORBIDDEN", "message": "Only managers and its author edit a workspace skill"},
+                error={
+                    "code": "FORBIDDEN",
+                    "message": "Only who configures the agent edits its skills"
+                    if record.scope == "agent"
+                    else "Only managers and its author edit a workspace skill",
+                },
             )
             return None, None
         return api, record
@@ -821,9 +832,9 @@ class Router:
         if api is None or record is None:
             return
         try:
-            if frame.payload.scope == "workspace" and record.scope == "user":
-                if await api.share(record.id) is None:
-                    await self._send_ack(ws, frame.id, ok=False, error={"code": "FORBIDDEN", "message": "No workspace to share with"})
+            if frame.payload.scope in ("workspace", "agent") and record.scope == "user":
+                if await api.share(record.id, frame.payload.scope) is None:
+                    await self._send_ack(ws, frame.id, ok=False, error={"code": "FORBIDDEN", "message": "Nowhere to share with"})
                     return
             await api.update(
                 record.id,

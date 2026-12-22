@@ -17,6 +17,12 @@ Skills belong to **one agent** and live in its database (`{prefix}skills`, creat
 |---|---|---|
 | `user` | the person, in that workspace | the person |
 | `workspace` | every member of the workspace | workspace managers, org owners/managers, and its author |
+| `agent` | only who configures the agent (creator, org admins) — but **followed for everyone** who uses it, in any channel, guests and anonymous people included | who configures the agent |
+
+Agent-wide skills are the agent's own playbooks, set in its advanced settings. The agent never
+creates one by itself: a configurator writes or uploads it, or promotes a personal skill
+(`share(skill_id, "agent")`). `AgentSkills(..., configurator=True)` marks that person; the router
+sets it from the connect's `can_configure_settings` (dashboard sessions only).
 
 There is no sharing between agents: download the skill as `.md` and upload it in the other agent.
 
@@ -25,10 +31,10 @@ There is no sharing between agents: download the skill as `.md` and upload it in
 ```python
 async def handler(incoming, send, memory, analytics, settings):
     skills = memory.skills  # AgentSkills, bound to this person
-    if skills.available:  # False for guests / no SQL database
-        catalog = await skills.catalog()           # enabled skills, personal first
-        prompt_part = format_skill_catalog(catalog)  # "- `sk_…` (personal) Name — description"
-        record = await skills.load("sk_…")         # instructions (None if disabled / not theirs)
+    catalog = await skills.catalog()             # enabled: agent-wide first, then personal, workspace
+    prompt_part = format_skill_catalog(catalog)    # "- `sk_…` (agent|personal|workspace) Name — description"
+    record = await skills.load("sk_…")           # instructions (None if disabled / not for this person)
+    if skills.available:  # a signed-in person (guests only follow agent-wide skills)
         record, created = await skills.save(name, description, body)  # always personal
 ```
 
@@ -58,9 +64,9 @@ description: "When someone asks for the weekly sales report"
 |---|---|
 | `skill.list` | `{}` |
 | `skill.create` | `{name, description, body, scope?}` or `{markdown, filename?, scope?}` |
-| `skill.update` | `{skill_id, name?, description?, body?, enabled?, scope?: "workspace"}` |
+| `skill.update` | `{skill_id, name?, description?, body?, enabled?, scope?: "workspace" \| "agent"}` |
 | `skill.delete` | `{skill_id}` |
 
 Server → client: `skill.list.result` (`skills`, `available`, `can_manage_workspace`,
-`in_workspace`), `skill.upsert` (`skill`), `skill.deleted` (`skill_id`). Writes are acknowledged
+`can_manage_agent`, `in_workspace`), `skill.upsert` (`skill`), `skill.deleted` (`skill_id`). Writes are acknowledged
 with `ack` (`INVALID_PAYLOAD`, `NOT_FOUND`, `FORBIDDEN`, `SKILLS_UNAVAILABLE`).
