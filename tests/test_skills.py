@@ -213,13 +213,15 @@ async def test_agent_wide_skills_followed_by_everyone_listed_only_to_configurato
     nobody = _api(store, user="", workspace="")
     for api in (member, other_ws, guest, nobody):
         assert [s.id for s in await api.catalog()] == [rule.id]
-        assert (await api.load(rule.id)) is not None
+        assert (await api.load(rule.id, count_use=False)) is not None
         assert await api.get(rule.id) is None and await api.list() == []
         assert not api.can_modify(rule, manager=True)
     with pytest.raises(SkillError):
         await member.save("x", "y", "z", scope="agent")
     with pytest.raises(SkillsUnavailableError):
         await guest.save("x", "y", "z")
+    assert (await store.get(rule.id)).use_count == 0
+    assert (await member.load(rule.id)) is not None and (await store.get(rule.id)).use_count == 1
     # Another agent never sees it.
     other_agent = AgentSkills(store, MemoryOwner(agent_id="a2", organization_id="o1", workspace_id="w1", user_id="ana"))
     assert await other_agent.catalog() == [] and await other_agent.load(rule.id) is None

@@ -128,8 +128,9 @@ class AgentSkills:
             return None
         return record
 
-    async def load(self, skill_id: str) -> SkillRecord | None:
-        """Read a skill to follow it now (counts as a use). Disabled skills are not loaded.
+    async def load(self, skill_id: str, *, count_use: bool = True) -> SkillRecord | None:
+        """Read a skill to follow it now (counts as a use unless ``count_use=False``, e.g. when
+        replaying one already loaded in the thread). Disabled skills are not loaded.
 
         Agent-wide skills load for everyone, guests and anonymous people included.
         """
@@ -140,6 +141,8 @@ class AgentSkills:
             return None
         if not self.owns(record):
             return None
+        if not count_use:
+            return record
         try:
             await self._store.touch(record.id)
         except Exception:  # noqa: BLE001 — usage counters never fail a turn

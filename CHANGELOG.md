@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `catalog()` puts them first; `load()` reads them for everyone.
 - `share(skill_id, "agent")` / `skill.update {scope: "agent"}` promote a personal skill to the
   agent (configurators only); `skill.create {scope: "agent"}` adds one directly.
+- `load(skill_id, count_use=False)` reads a followed skill without counting a use (thread replay).
 
 ## [0.43.0] — 2026-12-21
 
