@@ -19,6 +19,7 @@ from dooers.agents.server.features.skills.models import (
     normalize_description,
     normalize_name,
     parse_skill_markdown,
+    skill_scope_key,
     skill_to_markdown,
 )
 from dooers.agents.server.features.skills.store import SkillStore, new_skill_id
@@ -42,6 +43,10 @@ class AgentSkills:
     The owner always comes from the trusted turn context: a model tool passes only a name,
     description, body or ``skill_id``. Whatever the agent saves is personal; moving a skill to
     the workspace is a person's action (:meth:`share`, from a button or the panel).
+
+    Agent-wide skills (``scope="agent"``) are written only by whoever configures the agent
+    (``configurator=True``: its creator, org admins) and are followed for everyone who uses it —
+    any channel, guests and anonymous people included — but listed only to configurators.
     """
 
     def __init__(
@@ -51,11 +56,13 @@ class AgentSkills:
         *,
         notifier: SkillNotifier | None = None,
         thread_id: str | None = None,
+        configurator: bool = False,
     ) -> None:
         self._store = store
         self._owner = owner
         self._notify = notifier
         self._thread_id = thread_id
+        self._configurator = bool(configurator)
 
     @property
     def owner(self) -> MemoryOwner:
@@ -63,7 +70,13 @@ class AgentSkills:
 
     @property
     def available(self) -> bool:
+        """Personal / workspace skills can be read and written (a signed-in person)."""
         return self._store is not None and not self._owner.is_anonymous
+
+    @property
+    def configurator(self) -> bool:
+        """Whoever configures the agent: sees and edits its agent-wide skills."""
+        return self._configurator and self.available
 
     def _require(self) -> SkillStore:
         if self._store is None:
@@ -78,34 +91,57 @@ class AgentSkills:
             raise SkillError(f"scope must be one of {', '.join(SKILL_SCOPES)}")
         if value == "workspace" and not self._owner.workspace_id:
             raise SkillError("this conversation has no workspace to share the skill with")
+        if value == "agent" and not self.configurator:
+            raise SkillError("only who configures the agent adds skills for everyone")
         return value
+
+    def _listed_scopes(self) -> tuple[str, ...]:
+        return ("agent", "user", "workspace") if self.configurator else ("user", "workspace")
+
+    def _followed_scopes(self) -> tuple[str, ...]:
+        # Everyone follows the agent's own skills; only signed-in people have personal/workspace ones.
+        return ("agent",) if self._owner.is_anonymous else ("agent", "user", "workspace")
 
     # --- reading ------------------------------------------------------------------------
 
     async def list(self, *, enabled_only: bool = False) -> list[SkillRecord]:
+        """Skills this person sees in a panel (agent-wide ones only for configurators)."""
         if not self.available:
             return []
-        return await self._require().list(self._owner, enabled_only=enabled_only)
+        return await self._require().list(self._owner, scopes=self._listed_scopes(), enabled_only=enabled_only)
 
     async def catalog(self, *, limit: int = CATALOG_LIMIT) -> list[SkillRecord]:
-        """Enabled skills for the prompt: personal first, then the workspace's, most used first."""
-        return (await self.list(enabled_only=True))[: max(0, limit)]
+        """Enabled skills the agent follows in this turn: the agent's own, personal, workspace."""
+        if self._store is None:
+            return []
+        rows = await self._store.list(self._owner, scopes=self._followed_scopes(), enabled_only=True)
+        return rows[: max(0, limit)]
 
     async def get(self, skill_id: str) -> SkillRecord | None:
+        """A skill this person can see and manage (agent-wide ones only for configurators)."""
         if not self.available:
             return None
         record = await self._require().get(str(skill_id or "").strip())
         if record is None or not self.owns(record):
             return None
+        if record.scope == "agent" and not self.configurator:
+            return None
         return record
 
     async def load(self, skill_id: str) -> SkillRecord | None:
-        """Read a skill to follow it now (counts as a use). Disabled skills are not loaded."""
-        record = await self.get(skill_id)
-        if record is None or not record.enabled:
+        """Read a skill to follow it now (counts as a use). Disabled skills are not loaded.
+
+        Agent-wide skills load for everyone, guests and anonymous people included.
+        """
+        if self._store is None:
+            return None
+        record = await self._store.get(str(skill_id or "").strip())
+        if record is None or not record.enabled or record.scope not in self._followed_scopes():
+            return None
+        if not self.owns(record):
             return None
         try:
-            await self._require().touch(record.id)
+            await self._store.touch(record.id)
         except Exception:  # noqa: BLE001 — usage counters never fail a turn
             logger.exception("skill touch failed")
         return record
@@ -140,7 +176,7 @@ class AgentSkills:
         existing = await store.find_by_name(self._owner, scope_value, clean_name)
         if existing is not None:
             if not self.can_modify(existing, manager=manager):
-                raise SkillError("a workspace skill with this name already exists; only managers and its author edit it")
+                raise SkillError("a skill with this name already exists there and you cannot edit it")
             updated = await store.update(existing.id, {"name": clean_name, "description": clean_desc, "body": clean_body})
             record = updated or existing
             await self._emit("upsert", record)
@@ -148,7 +184,7 @@ class AgentSkills:
         if len(await store.list(self._owner, scopes=(scope_value,))) >= SKILL_MAX_PER_OWNER:
             raise SkillError(f"limit of {SKILL_MAX_PER_OWNER} skills reached; delete one first")
         now = datetime.now(UTC)
-        agent, org, ws, user = self._owner.scope_key(scope_value)
+        agent, org, ws, user = skill_scope_key(self._owner, scope_value)
         record = SkillRecord(
             id=new_skill_id(),
             agent_id=agent,
@@ -234,24 +270,30 @@ class AgentSkills:
             await self._emit("deleted", record)
         return deleted
 
-    async def share(self, skill_id: str) -> SkillRecord | None:
-        """Move one of the caller's personal skills into the workspace (every member's agent uses it).
+    async def share(self, skill_id: str, scope: str = "workspace") -> SkillRecord | None:
+        """Move one of the caller's personal skills to the workspace or, for configurators, to the agent.
 
-        Always an explicit human action — a button in the chat or the panel. Returns ``None`` when
-        it is not the caller's personal skill or there is no workspace; raises :class:`SkillError`
-        when the workspace already has a skill with that name.
+        ``workspace``: every member's agent uses it. ``agent``: everyone who uses the agent, in any
+        channel. Always an explicit human action — a button in the chat or the panel. Returns ``None``
+        when it is not the caller's personal skill (or there is no workspace); raises
+        :class:`SkillError` when the target already has a skill with that name or the caller may not
+        write there.
         """
         store = self._require()
-        record = await self.get(skill_id)
-        if record is None or record.scope != "user" or not self._owner.workspace_id:
+        target = self._scope(scope)
+        if target == "user":
             return None
-        if await store.find_by_name(self._owner, "workspace", record.name) is not None:
-            raise SkillError("the workspace already has a skill with this name; rename this one first")
-        _, _, ws, user = self._owner.scope_key("workspace")
-        moved = await store.update(record.id, {"scope": "workspace", "workspace_id": ws, "user_id": user})
+        record = await self.get(skill_id)
+        if record is None or record.scope != "user":
+            return None
+        if await store.find_by_name(self._owner, target, record.name) is not None:
+            where = "the agent" if target == "agent" else "the workspace"
+            raise SkillError(f"{where} already has a skill with this name; rename this one first")
+        _, org, ws, user = skill_scope_key(self._owner, target)
+        moved = await store.update(record.id, {"scope": target, "organization_id": org, "workspace_id": ws, "user_id": user})
         if moved is None:
             return None
-        # Personal → workspace: the owner's other tabs drop it, every member's tabs add it.
+        # Personal → shared: the owner's other tabs drop it, the new audience's tabs add it.
         await self._emit("deleted", record)
         await self._emit("upsert", moved)
         return moved
@@ -259,17 +301,20 @@ class AgentSkills:
     # --- permissions --------------------------------------------------------------------
 
     def can_modify(self, record: SkillRecord, *, manager: bool) -> bool:
-        """Personal skill: its owner. Workspace skill: managers, and the person who added it."""
+        """Personal: its owner. Workspace: managers and its author. Agent-wide: who configures the agent."""
         if not self.owns(record):
             return False
+        if record.scope == "agent":
+            return self.configurator
         if record.scope != "workspace":
             return True
         return manager or (bool(record.author_id) and record.author_id == self._owner.user_id)
 
     def owns(self, record: SkillRecord) -> bool:
+        """The record belongs to this agent and, for personal/workspace ones, to this person/workspace."""
         if record.scope == "workspace" and not self._owner.workspace_id:
             return False
-        key = self._owner.scope_key(record.scope)
+        key = skill_scope_key(self._owner, record.scope)
         return (record.agent_id, record.organization_id, record.workspace_id, record.user_id) == key
 
     async def _emit(self, action: str, record: SkillRecord) -> None:
@@ -285,6 +330,6 @@ def format_skill_catalog(records: list[SkillRecord]) -> str:
     """One line per skill (id, scope, name — description) for a system prompt."""
     lines = []
     for record in records:
-        tag = "workspace" if record.scope == "workspace" else "personal"
+        tag = {"workspace": "workspace", "agent": "agent"}.get(record.scope, "personal")
         lines.append(f"- `{record.id}` ({tag}) {record.name} — {record.description}")
     return "\n".join(lines)

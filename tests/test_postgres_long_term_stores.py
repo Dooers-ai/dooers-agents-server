@@ -131,6 +131,15 @@ async def test_skill_store_sql(persistence):
         with pytest.raises(SkillError):
             await ana.update(outra.id, name="terceira")
         assert await ana.delete(skill.id) is True and await bob.get(skill.id) is None
+        # Agent-wide: written by who configures the agent, followed by everyone (guests too), listed only to them.
+        creator = AgentSkills(store, MemoryOwner("a1", "o1", "w1", "cris"), configurator=True)
+        rule, _ = await creator.save("Tom de voz", "ao responder clientes", "Seja cordial.", scope="agent")
+        guest = AgentSkills(store, MemoryOwner("a1", "o1", "", "guest:x"))
+        assert [s.id for s in await guest.catalog()] == [rule.id] and await guest.load(rule.id) is not None
+        assert (await bob.catalog())[0].id == rule.id and rule.id not in {s.id for s in await bob.list()}
+        assert rule.id in {s.id for s in await creator.list()}
+        promoted = await creator.share((await creator.save("Rascunho", "x", "y"))[0].id, "agent")
+        assert promoted is not None and promoted.organization_id == "" and promoted.scope == "agent"
     finally:
         async with persistence._pool.acquire() as conn:
             await conn.execute(f"DROP TABLE IF EXISTS {persistence._prefix}skills")

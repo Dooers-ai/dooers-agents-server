@@ -194,3 +194,74 @@ async def test_skill_list_unavailable_without_store():
     router, ws = await _router(None, User(user_id="u1"))
     await router.route(ws, _frame({"id": "l1", "type": "skill.list", "payload": {}}))
     assert ws.frames("skill.list.result")[0]["payload"]["available"] is False
+
+
+# --- agent-wide skills -----------------------------------------------------------------------
+
+
+async def test_agent_wide_skills_followed_by_everyone_listed_only_to_configurators():
+    store = InMemorySkillStore()
+    owner = MemoryOwner(agent_id="a1", organization_id="o1", workspace_id="w1", user_id="creator", user_name="Cris")
+    creator = AgentSkills(store, owner, configurator=True)
+    rule, created = await creator.save("Tom de voz", "Sempre que responder a clientes", "Seja cordial.", scope="agent")
+    assert created and rule.scope == "agent" and (rule.organization_id, rule.workspace_id, rule.user_id) == ("", "", "")
+    assert [s.id for s in await creator.list()] == [rule.id]
+
+    member = _api(store, user="ana")
+    other_ws = _api(store, user="bia", workspace="w2")
+    guest = _api(store, user="guest:abc", workspace="")
+    nobody = _api(store, user="", workspace="")
+    for api in (member, other_ws, guest, nobody):
+        assert [s.id for s in await api.catalog()] == [rule.id]
+        assert (await api.load(rule.id)) is not None
+        assert await api.get(rule.id) is None and await api.list() == []
+        assert not api.can_modify(rule, manager=True)
+    with pytest.raises(SkillError):
+        await member.save("x", "y", "z", scope="agent")
+    with pytest.raises(SkillsUnavailableError):
+        await guest.save("x", "y", "z")
+    # Another agent never sees it.
+    other_agent = AgentSkills(store, MemoryOwner(agent_id="a2", organization_id="o1", workspace_id="w1", user_id="ana"))
+    assert await other_agent.catalog() == [] and await other_agent.load(rule.id) is None
+
+    # A configurator promotes a personal skill to the agent; the catalog puts agent skills first.
+    mine, _ = await creator.save("Rascunho", "quando pedir rascunho", "Passos")
+    promoted = await creator.share(mine.id, "agent")
+    assert promoted is not None and promoted.scope == "agent"
+    assert {s.id for s in await member.catalog()} == {rule.id, mine.id}
+    await member.save("Pessoal", "só da ana", "x")
+    assert [s.scope for s in await member.catalog()] == ["agent", "agent", "user"]
+    assert "(agent) Tom de voz" in format_skill_catalog([rule])
+    with pytest.raises(SkillError):
+        await member.share((await member.list())[0].id, "agent")
+
+
+async def test_agent_skill_frames_need_configure_permission():
+    store = InMemorySkillStore()
+    creator = User(user_id="creator", user_name="Cris", connection_type="dashboard")
+    router, ws = await _router(store, creator)
+    router._can_configure_settings = True
+    md = "---\nname: Tom de voz\ndescription: ao responder clientes\n---\nSeja cordial."
+    await router.route(ws, _frame({"id": "a1", "type": "skill.create", "payload": {"markdown": md, "scope": "agent"}}))
+    assert ws.frames("ack")[-1]["payload"]["ok"] is True
+    assert ws.frames("skill.upsert")[-1]["payload"]["skill"]["scope"] == "agent"
+    await router.route(ws, _frame({"id": "l1", "type": "skill.list", "payload": {}}))
+    result = ws.frames("skill.list.result")[-1]["payload"]
+    assert result["can_manage_agent"] is True and [s["scope"] for s in result["skills"]] == ["agent"]
+    skill_id = result["skills"][0]["id"]
+
+    ana = User(user_id="ana", connection_type="dashboard", workspace_role="manager")
+    router_a, ws_a = await _router(store, ana)
+    await router_a.route(ws_a, _frame({"id": "l2", "type": "skill.list", "payload": {}}))
+    result_a = ws_a.frames("skill.list.result")[-1]["payload"]
+    assert result_a["can_manage_agent"] is False and result_a["skills"] == []
+    await router_a.route(ws_a, _frame({"id": "a2", "type": "skill.create", "payload": {"markdown": md, "scope": "agent"}}))
+    assert ws_a.frames("ack")[-1]["payload"]["error"]["code"] == "INVALID_PAYLOAD"
+    await router_a.route(ws_a, _frame({"id": "d1", "type": "skill.delete", "payload": {"skill_id": skill_id}}))
+    assert ws_a.frames("ack")[-1]["payload"]["error"]["code"] == "NOT_FOUND"
+    assert not ws_a.frames("skill.upsert")
+
+    await router.route(ws, _frame({"id": "u1", "type": "skill.update", "payload": {"skill_id": skill_id, "enabled": False}}))
+    assert ws.frames("ack")[-1]["payload"]["ok"] is True
+    await router.route(ws, _frame({"id": "d2", "type": "skill.delete", "payload": {"skill_id": skill_id}}))
+    assert ws.frames("skill.deleted")[-1]["payload"]["skill_id"] == skill_id

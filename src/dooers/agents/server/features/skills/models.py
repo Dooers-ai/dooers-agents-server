@@ -6,7 +6,9 @@ agent: they live in the agent's own database, scoped like long-term memory
 (:class:`~dooers.agents.server.features.memory.models.MemoryOwner`):
 
 * ``user`` — one person's skill inside one workspace;
-* ``workspace`` — shared with every member of the workspace (an explicit human action).
+* ``workspace`` — shared with every member of the workspace (an explicit human action);
+* ``agent`` — set by whoever configures the agent (its creator, org admins) and followed for
+  everyone who uses it, in any channel, guests included. Only those people see it.
 
 To reuse a skill in another agent, download it as a ``.md`` file and upload it there
 (:func:`skill_to_markdown` / :func:`parse_skill_markdown`).
@@ -20,8 +22,10 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-SkillScope = Literal["user", "workspace"]
-SKILL_SCOPES: tuple[str, ...] = ("user", "workspace")
+from dooers.agents.server.features.memory.models import MemoryOwner
+
+SkillScope = Literal["user", "workspace", "agent"]
+SKILL_SCOPES: tuple[str, ...] = ("user", "workspace", "agent")
 
 SKILL_MAX_NAME_CHARS = 80
 SKILL_MAX_DESCRIPTION_CHARS = 300
@@ -35,7 +39,7 @@ class SkillRecord(BaseModel):
     agent_id: str
     organization_id: str = ""
     workspace_id: str = ""
-    #: Owner for ``user`` scope; ``""`` for ``workspace`` scope.
+    #: Owner for ``user`` scope; ``""`` for ``workspace`` and ``agent`` scopes.
     user_id: str = ""
     scope: SkillScope = "user"
     name: str
@@ -105,6 +109,13 @@ def normalize_body(body: str) -> str:
 def check_no_secrets(*parts: str) -> None:
     if any(looks_like_secret(p) for p in parts):
         raise SkillError("skills must not contain secrets (API keys, tokens, private keys); keep them in the agent's secrets")
+
+
+def skill_scope_key(owner: MemoryOwner, scope: str) -> tuple[str, str, str, str]:
+    """(agent, org, workspace, user) a row of ``scope`` must match. Agent-wide skills belong to the agent alone."""
+    if scope == "agent":
+        return (owner.agent_id, "", "", "")
+    return owner.scope_key(scope)
 
 
 def name_key(name: str) -> str:

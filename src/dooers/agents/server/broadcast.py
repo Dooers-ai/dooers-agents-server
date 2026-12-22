@@ -240,7 +240,10 @@ def make_skill_notifier(registry: ConnectionRegistry):
     async def notify(action: str, record: Any, user_id: str | None) -> None:
         if record is None:
             return
-        if record.scope == "workspace":
+        if record.scope == "agent":
+            # Agent-wide skills are listed only to who configures the agent: refresh the editor's tabs.
+            recipients = list(registry.connections_for_user(record.agent_id, user_id)) if user_id else []
+        elif record.scope == "workspace":
             recipients = [
                 ws
                 for ws in registry.get_connections(record.agent_id)

@@ -384,7 +384,7 @@ class SkillCreatePayload(BaseModel):
     markdown: str | None = None
     #: Uploaded file name, used as the name when the file has no front matter.
     filename: str | None = None
-    scope: Literal["user", "workspace"] = "user"
+    scope: Literal["user", "workspace", "agent"] = "user"
 
 
 class C2S_SkillCreate(BaseModel):
@@ -400,7 +400,7 @@ class SkillUpdatePayload(BaseModel):
     body: str | None = None
     enabled: bool | None = None
     #: ``"workspace"`` shares a personal skill with the workspace members (explicit action).
-    scope: Literal["workspace"] | None = None
+    scope: Literal["workspace", "agent"] | None = None
 
 
 class C2S_SkillUpdate(BaseModel):
@@ -702,13 +702,16 @@ class S2C_MemoryPrefs(BaseModel):
 
 
 class SkillListResultPayload(BaseModel):
-    #: Skills added to this agent (personal + workspace). Skills built into the agent's image are
-    #: never listed.
+    #: Skills added to this agent (personal + workspace, plus agent-wide ones for whoever configures
+    #: the agent). Skills built into the agent's image are never listed.
     skills: list[SkillRecord]
     #: False when the agent has no skills store (or the user is a guest).
     available: bool = True
     #: True when this user may edit/delete any ``workspace`` skill.
     can_manage_workspace: bool = False
+    #: True when this user configures the agent: ``skills`` then include the agent-wide ones
+    #: (``scope="agent"``, followed for everyone) and they may add, edit and delete them.
+    can_manage_agent: bool = False
     #: True when the conversation has a workspace (sharing is possible).
     in_workspace: bool = False
 

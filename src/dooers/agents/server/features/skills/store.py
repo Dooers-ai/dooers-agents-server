@@ -7,12 +7,12 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Protocol
 
 from dooers.agents.server.features.memory.models import MemoryOwner
-from dooers.agents.server.features.skills.models import SkillRecord, name_key
+from dooers.agents.server.features.skills.models import SkillRecord, name_key, skill_scope_key
 
 if TYPE_CHECKING:
     from dooers.agents.server.persistence.postgres import PostgresPersistence
 
-_UPDATABLE = {"name", "description", "body", "enabled", "scope", "workspace_id", "user_id"}
+_UPDATABLE = {"name", "description", "body", "enabled", "scope", "organization_id", "workspace_id", "user_id"}
 
 
 def _now() -> datetime:
@@ -41,12 +41,16 @@ def _visible(record: SkillRecord, owner: MemoryOwner, scopes: tuple[str, ...]) -
         return False
     if record.scope == "workspace" and not owner.workspace_id:
         return False
-    return (record.agent_id, record.organization_id, record.workspace_id, record.user_id) == owner.scope_key(record.scope)
+    key = skill_scope_key(owner, record.scope)
+    return (record.agent_id, record.organization_id, record.workspace_id, record.user_id) == key
+
+
+_SCOPE_ORDER = {"agent": 0, "user": 1, "workspace": 2}
 
 
 def _order(records: list[SkillRecord]) -> list[SkillRecord]:
-    # Personal first, then the workspace's; most used and most recent first inside each.
-    return sorted(records, key=lambda r: (r.scope != "user", -r.use_count, -r.updated_at.timestamp()))
+    # The agent's own skills first, then personal, then the workspace's; most used and most recent first.
+    return sorted(records, key=lambda r: (_SCOPE_ORDER.get(r.scope, 3), -r.use_count, -r.updated_at.timestamp()))
 
 
 class InMemorySkillStore:
@@ -156,7 +160,7 @@ class PostgresSkillStore:
         for scope in scopes:
             if scope == "workspace" and not owner.workspace_id:
                 continue
-            agent, org, ws, user = owner.scope_key(scope)
+            agent, org, ws, user = skill_scope_key(owner, scope)
             parts.append(
                 f"(scope = ${n} AND agent_id = ${n + 1} AND organization_id = ${n + 2} AND workspace_id = ${n + 3} AND user_id = ${n + 4})"
             )
@@ -240,7 +244,7 @@ class PostgresSkillStore:
                 f"""
                 SELECT {self._COLUMNS} FROM {self._table}
                 WHERE {clause}{enabled_sql}
-                ORDER BY (scope <> 'user'), use_count DESC, updated_at DESC
+                ORDER BY CASE scope WHEN 'agent' THEN 0 WHEN 'user' THEN 1 ELSE 2 END, use_count DESC, updated_at DESC
                 LIMIT 500
                 """,
                 *args,

@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.44.0] — 2026-12-21
+
+### Added
+- Agent-wide skills (`scope="agent"`): written only by who configures the agent
+  (`AgentSkills(..., configurator=True)`; the router sets it from `can_configure_settings` on
+  dashboard sessions) and followed for everyone who uses the agent — any channel, guests and
+  anonymous people included. Listed only to configurators (`skill.list.result.can_manage_agent`).
+  `catalog()` puts them first; `load()` reads them for everyone.
+- `share(skill_id, "agent")` / `skill.update {scope: "agent"}` promote a personal skill to the
+  agent (configurators only); `skill.create {scope: "agent"}` adds one directly.
+
 ## [0.43.0] — 2026-12-21
 
 ### Added
