@@ -73,7 +73,7 @@ async def test_validation_and_secrets():
     with pytest.raises(SkillError):
         await api.save("n", "", BODY)
     with pytest.raises(SkillError):
-        await api.save("n", "d", "x" * 20001)
+        await api.save("n", "d", "x" * 100_001)
     with pytest.raises(SkillError, match="secrets"):
         await api.save("n", "d", "Use a chave sk-ant-abcdefghijklmnopqrstuvwxyz123456")
     skill, _ = await api.save("n", "d", BODY)
@@ -117,7 +117,8 @@ async def test_markdown_round_trip_and_files_without_front_matter():
     api = _api(InMemorySkillStore())
     skill, _ = await api.import_markdown(anthropic_style)
     assert skill.created_by == "user:u1"
-    assert await api.export(skill.id) == skill_to_markdown("pdf-forms", "Fill PDF forms", "# PDF\nSteps")
+    # An uploaded SKILL.md is kept as written (license and other keys survive the round trip).
+    assert await api.export(skill.id) == anthropic_style
     assert f"`{skill.id}` (personal) pdf-forms — Fill PDF forms" in format_skill_catalog([skill])
 
 

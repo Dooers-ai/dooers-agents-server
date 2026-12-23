@@ -24,7 +24,40 @@ creates one by itself: a configurator writes or uploads it, or promotes a person
 (`share(skill_id, "agent")`). `AgentSkills(..., configurator=True)` marks that person; the router
 sets it from the connect's `can_configure_settings` (dashboard sessions only).
 
-There is no sharing between agents: download the skill as `.md` and upload it in the other agent.
+There is no sharing between agents: download the skill (`.zip`, or `.md` when it has no other
+files) and upload it in the other agent — or in Claude, since the format is the same.
+
+## Folder format (Agent Skills)
+
+A skill is a folder with `SKILL.md` at its root and any other files:
+
+```
+pdf-forms/
+  SKILL.md            # front matter (name, description) + instructions
+  reference/fields.md # read on demand
+  templates/form.html
+  scripts/fill.py     # run in the sandbox from /skills/pdf-forms/
+  assets/logo.png
+```
+
+`SKILL.md` front matter follows the Agent Skills rules: `name` lowercase letters, digits and
+hyphens (up to 64, no `anthropic`/`claude`), `description` up to 1,024 characters. Our extras go
+under `metadata`: `title` (display name when it differs from `name`) and `secrets` (names of the
+person's secrets the scripts use, e.g. `[GITHUB_TOKEN]`). Other keys (`license`, `allowed-tools`...)
+are kept as uploaded.
+
+- **Storage.** `SKILL.md` of each version is in the database (`{prefix}skill_versions`); the other
+  files are in the agent's bucket by SHA-256 (`<storage prefix>skills/<agent_id>/blobs/<sha>`), so
+  a file shared by several versions is stored once. Without a bucket, skills can only hold `SKILL.md`.
+- **Limits.** 30 MB and 500 files per version; 2 GB per agent counting every version (each file
+  once). Uploads refuse `..`/absolute paths, links, encrypted or suspiciously compressed archives
+  and files that look like they hold a secret.
+- **Versions.** Every content change makes an immutable version; `restore(skill_id, n)` adds a new
+  version copying version `n`. Enabling/disabling or sharing does not make a version.
+- **Trash.** `delete()` moves a skill to the trash for 30 days (`trash()`, `untrash()`, `purge()`);
+  a clean-up every 6 hours purges expired skills and deletes files no version uses.
+- **Secrets.** A skill only declares secret names; each person allows each one
+  (`grant_secret`/`revoke_secret`) and the agent passes only `granted_secrets()` to the scripts.
 
 ## In a handler
 
@@ -36,6 +69,11 @@ async def handler(incoming, send, memory, analytics, settings):
     record = await skills.load("sk_…")           # instructions (None if disabled / not for this person)
     if skills.available:  # a signed-in person (guests only follow agent-wide skills)
         record, created = await skills.save(name, description, body)  # always personal
+        # files of a followed skill: tree, one file, or everything for a sandbox
+        files = await skills.files("sk_…", follow=True)
+        content, mime = await skills.read_file("sk_…", "reference/fields.md", follow=True)
+        record, bundle = await skills.bundle("sk_…")   # [("SKILL.md", b"..."), ("scripts/fill.py", b"..."), ...]
+        allowed = await skills.granted_secrets("sk_…") # secrets this person allowed for its scripts
 ```
 
 `save` replaces the skill with the same name (case-insensitive) in that scope. `share(skill_id)`
