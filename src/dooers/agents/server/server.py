@@ -148,6 +148,7 @@ class AgentServer:
         self._settings_broadcaster: SettingsBroadcaster | None = None
         self._auth_validator: AuthValidationClient | None = None
         self._guest_cleanup_task: asyncio.Task | None = None
+        self._skill_gc_task: asyncio.Task | None = None
 
         #: Executions in this process (``run.cancel`` from any socket finds them here).
         self._run_registry = RunRegistry()
@@ -936,13 +937,34 @@ class AgentServer:
             except Exception:  # noqa: BLE001 — degrade, never block boot
                 logger.exception("[agents] long-term memory migration failed; feature disabled")
         if self._config.skills_enabled:
-            skill_store = PostgresSkillStore(persistence)
+            from dooers.agents.server.features.skills.blobs import skill_blob_store_from_config
+
+            skill_store = PostgresSkillStore(persistence, blobs=skill_blob_store_from_config(self._config))
             try:
                 if self._config.database_auto_migrate:
                     await skill_store.migrate()
                 self._skill_store = skill_store
+                self._skill_gc_task = asyncio.create_task(self._run_skill_gc_loop(), name="dooers-skill-gc")
             except Exception:  # noqa: BLE001 — degrade, never block boot
                 logger.exception("[agents] skills migration failed; feature disabled")
+
+    async def _run_skill_gc_loop(self) -> None:
+        """Purge skills past their trash period and files no version uses (every 6 hours)."""
+        import random
+
+        from dooers.agents.server.features.skills.api import collect_skill_garbage
+
+        await asyncio.sleep(300 + random.uniform(0, 600))
+        while True:
+            store = self._skill_store
+            if store is not None:
+                try:
+                    purged, deleted = await collect_skill_garbage(store)
+                    if purged or deleted:
+                        logger.info("[agents] skills clean-up: %d skill(s) purged, %d file(s) deleted", purged, deleted)
+                except Exception:  # noqa: BLE001 — retried next round
+                    logger.exception("[agents] skills clean-up failed")
+            await asyncio.sleep(6 * 3600 + random.uniform(0, 900))
 
     def use_stores(self, *, memory_store: MemoryStore | None = None, skill_store: SkillStore | None = None) -> None:
         """Override the long-term memory / skill stores (tests, custom backends). Call before serving traffic."""
@@ -958,6 +980,9 @@ class AgentServer:
         await self._memory_notify_impl(action, record, user_id)
 
     async def close(self) -> None:
+        if self._skill_gc_task:
+            self._skill_gc_task.cancel()
+            self._skill_gc_task = None
         if self._guest_cleanup_task:
             self._guest_cleanup_task.cancel()
             try:

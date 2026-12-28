@@ -1,6 +1,6 @@
 [project]
 name = "dooers-agents-server"
-version = "0.44.0"
+version = "0.45.0"
 description = "agents-server — Python SDK for building AI agent services"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -26,6 +26,7 @@ dependencies = [
     "asyncpg>=0.31.0",
     "aiosqlite>=0.22.1",
     "httpx>=0.28.1",
+    "pyyaml>=6.0",
 ]
 
 [project.optional-dependencies]

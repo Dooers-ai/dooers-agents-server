@@ -142,4 +142,53 @@ async def test_skill_store_sql(persistence):
         assert promoted is not None and promoted.organization_id == "" and promoted.scope == "agent"
     finally:
         async with persistence._pool.acquire() as conn:
-            await conn.execute(f"DROP TABLE IF EXISTS {persistence._prefix}skills")
+            for table in ("skills", "skill_versions", "skill_secret_grants"):
+                await conn.execute(f"DROP TABLE IF EXISTS {persistence._prefix}{table}")
+
+
+async def test_skill_versions_files_trash_and_grants_sql(persistence):
+    import io
+    import zipfile
+    from datetime import UTC, datetime, timedelta
+
+    from dooers.agents.server.features.skills import (
+        AgentSkills,
+        InMemorySkillBlobStore,
+        PostgresSkillStore,
+        collect_skill_garbage,
+    )
+
+    store = PostgresSkillStore(persistence, blobs=InMemorySkillBlobStore())
+    await store.migrate()
+    try:
+        # A table from 0.44 (no version columns) gains them; its rows get a v1 when first read.
+        ana = AgentSkills(store, MemoryOwner("a1", "o1", "w1", "ana", "Ana"))
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("s/SKILL.md", "---\nname: pdf-forms\ndescription: d\nmetadata:\n  secrets: [GH_TOKEN]\n---\nRun x")
+            archive.writestr("s/scripts/x.py", "print(1)")
+        skill, created = await ana.import_file(buffer.getvalue(), filename="s.zip")
+        assert created and skill.file_count == 1 and skill.secrets == ["GH_TOKEN"] and skill.slug == "pdf-forms"
+        assert [f.path for f in await ana.files(skill.id)] == ["scripts/x.py"]
+        assert (await ana.read_file(skill.id, "scripts/x.py"))[0] == b"print(1)"
+        used, _ = await ana.usage()
+        assert used == len(b"print(1)")
+        v2 = await ana.update(skill.id, body="Run y")
+        assert v2.version == 2 and (await ana.usage())[0] == used
+        v3 = await ana.restore(skill.id, 1)
+        assert v3.version == 3 and v3.body == "Run x"
+        assert [v.number for v in await ana.versions(skill.id)] == [3, 2, 1]
+        assert await ana.grant_secret(skill.id, "GH_TOKEN") and await ana.granted_secrets(skill.id) == ["GH_TOKEN"]
+        await ana.revoke_secret(skill.id, "GH_TOKEN")
+        assert await ana.granted_secrets(skill.id) == []
+        assert await ana.delete(skill.id) and await ana.list() == []
+        assert [s.id for s in await ana.trash()] == [skill.id]
+        await ana.untrash(skill.id)
+        await ana.delete(skill.id)
+        purged, deleted = await collect_skill_garbage(store, now=datetime.now(UTC) + timedelta(days=31))
+        assert purged == 1 and deleted == 1 and await store.get(skill.id) is None
+        assert await store.list_versions(skill.id) == []
+    finally:
+        async with persistence._pool.acquire() as conn:
+            for table in ("skills", "skill_versions", "skill_secret_grants"):
+                await conn.execute(f"DROP TABLE IF EXISTS {persistence._prefix}{table}")

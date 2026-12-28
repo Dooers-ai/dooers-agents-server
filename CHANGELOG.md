@@ -5,6 +5,38 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.45.0] — 2026-12-23
+
+### Added
+- Skills in the Agent Skills format (the one Claude uses): a folder with `SKILL.md` (front matter
+  `name` lowercase-hyphen up to 64, `description` up to 1,024) plus any other files — reference
+  `.md`/`.html`, templates, images, scripts. `import_file()` takes a `.zip` of the folder (or one
+  enclosing folder) or a `SKILL.md`; `export_file()` returns `<slug>.zip` (or `<slug>.md` when the
+  skill has no other files). Uploaded front matter is kept as written (`license`, `allowed-tools`...).
+- Versions: every content change makes a new, immutable version (`versions()`, `restore()` adds a
+  version copying an old one). Skills saved before 0.45 get their v1 on first read.
+- Files live in the agent's bucket by SHA-256 (`<storage prefix>skills/<agent_id>/blobs/<sha>`), so
+  an unchanged file is stored once across versions; `SKILL.md` stays in the database.
+  `files()`, `read_file()`, `bundle()` (what a sandbox gets in `/skills/<slug>/`), `usage()`.
+  Limits: 30 MB and 500 files per version, 2 GB per agent (all versions, each file once).
+  Uploads refuse `..`/absolute paths, links, encrypted or suspiciously compressed archives, and
+  files that look like they hold a secret.
+- Trash: `delete()` moves a skill to the trash for 30 days (`trash()`, `untrash()`, `purge()`);
+  a background clean-up (every 6 h) purges expired ones and deletes files no version uses.
+- Secrets the skill's scripts use, declared in `SKILL.md` (`metadata.secrets`); each person allows
+  them one by one (`grant_secret()`, `revoke_secret()`, `granted_secrets()`).
+- `save(..., files={path: text | None})` lets the agent add, replace or remove text files.
+- Frames: `skill.upload.chunk` + `skill.import` (chunked upload, 1 MB pieces), `skill.files`,
+  `skill.file`, `skill.export` (pieces), `skill.versions`, `skill.restore`, `skill.trash`,
+  `skill.untrash`, `skill.purge`, `skill.secrets`, `skill.secret.grant`, `skill.secret.revoke`;
+  answers come in `skill.result` (with `ack_id`) before the `ack`. `skill.list.result` adds
+  `files_enabled`, `storage_used_bytes`, `storage_limit_bytes`; `skill.update` accepts `secrets`.
+
+### Changed
+- `delete()` / `skill.delete` move the skill to the trash instead of deleting it at once.
+- Skill descriptions may be up to 1,024 characters and instructions up to 100,000.
+- New dependency: `pyyaml` (front matter).
+
 ## [0.44.0] — 2026-12-21
 
 ### Added
