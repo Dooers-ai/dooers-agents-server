@@ -6,10 +6,29 @@ import json
 from typing import Any
 
 from dooers.agents.server.exceptions import UnsupportedContentTypeError
-from dooers.agents.server.protocol.models import AudioPart, ContactPart, ContentPart, DocumentPart, ImagePart, TextPart
+from dooers.agents.server.protocol.models import (
+    AudioPart,
+    ContactPart,
+    ContentPart,
+    DocumentPart,
+    ImagePart,
+    TextPart,
+    VideoPart,
+)
 
-# Types the SDK can surface to handlers today (excluding video — rejected at ingest).
-HANDLER_SUPPORTED_CONTENT_TYPES = frozenset({"text", "audio", "image", "document", "contact"})
+# Types the SDK can surface to handlers. ``video`` is opt-in: an agent gets videos only when its
+# ``allowed_content_types`` lists ``video`` (see :func:`accepts_video`); every other agent keeps rejecting them.
+HANDLER_SUPPORTED_CONTENT_TYPES = frozenset({"text", "audio", "image", "document", "video", "contact"})
+
+
+def accepts_video(allowed: frozenset[str] | None) -> bool:
+    """Videos reach the handler only when the agent opted in by listing ``video`` in its allowlist."""
+    return allowed is not None and "video" in allowed
+
+
+def is_video_mime(mime_type: str | None) -> bool:
+    m = (mime_type or "").strip().lower()
+    return m.startswith("video/") and m != "video/*"
 
 
 def content_part_public_type(part: ContentPart) -> str:
@@ -21,6 +40,8 @@ def content_part_public_type(part: ContentPart) -> str:
         return "image"
     if isinstance(part, DocumentPart):
         return "document"
+    if isinstance(part, VideoPart):
+        return "video"
     if isinstance(part, ContactPart):
         return "contact"
     return type(part).__name__

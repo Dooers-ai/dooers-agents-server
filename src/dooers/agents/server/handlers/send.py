@@ -2,6 +2,8 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from ..protocol.carousel import CardVariant, CarouselCard, CarouselEventData
+
 
 @dataclass
 class AgentEvent:
@@ -188,6 +190,32 @@ class AgentSend:
                 "author": author,
                 "ref_id": ref_id,
                 "size_bytes": size_bytes,
+            },
+        )
+
+    def video(
+        self,
+        url: str,
+        filename: str,
+        mime_type: str,
+        author: str | None = None,
+        *,
+        ref_id: str | None = None,
+        size_bytes: int | None = None,
+        duration: float | None = None,
+    ) -> AgentEvent:
+        """A video the chat plays inline. ``ref_id`` from :meth:`AgentServer.store_artifact` keeps the URL
+        re-signable on replay. On WhatsApp it goes out as a document."""
+        return AgentEvent(
+            send_type="video",
+            data={
+                "url": url,
+                "filename": filename,
+                "mime_type": mime_type,
+                "author": author,
+                "ref_id": ref_id,
+                "size_bytes": size_bytes,
+                "duration": duration,
             },
         )
 
@@ -525,6 +553,22 @@ class AgentSend:
                 "size": size,
             },
         )
+
+    @staticmethod
+    def card(
+        title: str, *, variant: CardVariant | None = None, image_url: str | None = None, **fields: Any
+    ) -> dict[str, Any]:
+        """Use a product layout by default for priced items, generic otherwise."""
+        if variant is None:
+            variant = "product" if fields.get("price") is not None else "generic"
+        return CarouselCard(title=title, variant=variant, image_url=image_url, **fields).model_dump(
+            exclude_none=True
+        )
+
+    def carousel(self, *, items: list[dict[str, Any]], message: str = "") -> AgentEvent:
+        """Send one to twenty ordered cards in a single durable chat event."""
+        payload = CarouselEventData.model_validate({"items": items, "message": message})
+        return AgentEvent(send_type="carousel", data=payload.model_dump(exclude_none=True))
 
     @staticmethod
     def chart_series(

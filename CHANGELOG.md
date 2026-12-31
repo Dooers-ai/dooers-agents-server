@@ -5,6 +5,173 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.45.0] — 2026-12-23
+
+### Added
+- Skills in the Agent Skills format (the one Claude uses): a folder with `SKILL.md` (front matter
+  `name` lowercase-hyphen up to 64, `description` up to 1,024) plus any other files — reference
+  `.md`/`.html`, templates, images, scripts. `import_file()` takes a `.zip` of the folder (or one
+  enclosing folder) or a `SKILL.md`; `export_file()` returns `<slug>.zip` (or `<slug>.md` when the
+  skill has no other files). Uploaded front matter is kept as written (`license`, `allowed-tools`...).
+- Versions: every content change makes a new, immutable version (`versions()`, `restore()` adds a
+  version copying an old one). Skills saved before 0.45 get their v1 on first read.
+- Files live in the agent's bucket by SHA-256 (`<storage prefix>skills/<agent_id>/blobs/<sha>`), so
+  an unchanged file is stored once across versions; `SKILL.md` stays in the database.
+  `files()`, `read_file()`, `bundle()` (what a sandbox gets in `/skills/<slug>/`), `usage()`.
+  Limits: 30 MB and 500 files per version, 2 GB per agent (all versions, each file once).
+  Uploads refuse `..`/absolute paths, links, encrypted or suspiciously compressed archives, and
+  files that look like they hold a secret.
+- Trash: `delete()` moves a skill to the trash for 30 days (`trash()`, `untrash()`, `purge()`);
+  a background clean-up (every 6 h) purges expired ones and deletes files no version uses.
+- Secrets the skill's scripts use, declared in `SKILL.md` (`metadata.secrets`); each person allows
+  them one by one (`grant_secret()`, `revoke_secret()`, `granted_secrets()`).
+- `save(..., files={path: text | None})` lets the agent add, replace or remove text files.
+- Frames: `skill.upload.chunk` + `skill.import` (chunked upload, 1 MB pieces), `skill.files`,
+  `skill.file`, `skill.export` (pieces), `skill.versions`, `skill.restore`, `skill.trash`,
+  `skill.untrash`, `skill.purge`, `skill.secrets`, `skill.secret.grant`, `skill.secret.revoke`;
+  answers come in `skill.result` (with `ack_id`) before the `ack`. `skill.list.result` adds
+  `files_enabled`, `storage_used_bytes`, `storage_limit_bytes`; `skill.update` accepts `secrets`.
+
+### Changed
+- `delete()` / `skill.delete` move the skill to the trash instead of deleting it at once.
+- Skill descriptions may be up to 1,024 characters and instructions up to 100,000.
+- New dependency: `pyyaml` (front matter).
+
+## [0.44.0] — 2026-12-21
+
+### Added
+- Agent-wide skills (`scope="agent"`): written only by who configures the agent
+  (`AgentSkills(..., configurator=True)`; the router sets it from `can_configure_settings` on
+  dashboard sessions) and followed for everyone who uses the agent — any channel, guests and
+  anonymous people included. Listed only to configurators (`skill.list.result.can_manage_agent`).
+  `catalog()` puts them first; `load()` reads them for everyone.
+- `share(skill_id, "agent")` / `skill.update {scope: "agent"}` promote a personal skill to the
+  agent (configurators only); `skill.create {scope: "agent"}` adds one directly.
+- `load(skill_id, count_use=False)` reads a followed skill without counting a use (thread replay).
+
+## [0.43.0] — 2026-12-21
+
+### Added
+- Skills that people add to one agent. `memory.skills` (`AgentSkills`) lists, loads, saves,
+  updates, shares and deletes them; they live in the agent's database (`{prefix}skills`), scoped
+  like long-term memory: personal to one person, or shared with the workspace. Whatever the agent
+  saves is personal; moving a skill to the workspace is always a person's action (`share`).
+  Personal skill: its owner edits it; workspace skill: managers and its author.
+- `catalog()` gives the enabled skills for the prompt (name + description, at most 40);
+  `load(skill_id)` returns the instructions and counts the use. Disabled skills stay listed but
+  leave the catalog.
+- Skills move between agents as `.md` files: `skill_to_markdown` / `parse_skill_markdown`
+  (front matter `name` + `description`, then the instructions; Anthropic `SKILL.md` files load).
+  Names are unique per scope (saving the same name updates it); instructions up to 20,000
+  characters; content that looks like an API key, token or private key is refused.
+- Frames `skill.list` / `skill.create` (fields or `markdown` upload) / `skill.update` (edit,
+  enable/disable, `scope: "workspace"` to share) / `skill.delete`, and `skill.list.result` /
+  `skill.upsert` / `skill.deleted` to the owner's sockets (or the whole workspace). Skills built
+  into an agent's image are never listed. `AGENT_SKILLS_ENABLED=false` turns the feature off.
+  See `docs/skills.md`.
+
+## [0.42.0] — 2026-12-20
+
+### Added
+- `send.carousel(items=[...], message="")` sends one durable `carousel` event with 1–20 ordered
+  cards; `send.card(title, variant=..., **fields)` builds one (a priced card defaults to `product`,
+  others to `generic`). Variants: product, image, article, profile, place, generic. Cards are data
+  only: every link and image must be a public HTTPS URL without credentials, and the payload is
+  validated before it is stored, broadcast and replayed. See `docs/carousel.md`.
+- `carousel` joins the event types; metrics record the card count.
+
+## [0.41.2] — 2026-12-18
+
+### Fixed
+- Analytics reach Core again for runtimes that do not set `analytics_webhook_url`. The default was
+  `https://api.dooers.ai/api/webhooks/analytics`: no `/v2`, so Core answered 404 and every batch was
+  lost, and always prod, even for runtimes deployed against dev. The default is now
+  `AGENT_CORE_BASE_URL` + `/api/v2/webhooks/analytics`. An explicit URL still wins.
+
+## [0.41.1] — 2026-12-15
+
+### Fixed
+- Opening a thread no longer freezes the agent. Signing attachment URLs (`exists` + IAM `signBlob`)
+  ran blocking storage calls on the event loop, one attachment at a time, so a thread with many files
+  stalled every WebSocket of the replica (connects timed out, uploads waited, threads did not load).
+  Hydration now runs in a worker pool, in parallel; the storage client and the signing credential are
+  built once per process; signed URLs are reused while half of their TTL is left, and `exists` results
+  are cached (hits 15 min, misses 20 s; promotion and thread delete clear them).
+- `chat_upload` writes the durable copy off the event loop.
+
+## [0.41.0] — 2026-12-14
+
+### Added
+- `send.video(url, filename, mime_type, *, ref_id=None, size_bytes=None, duration=None)`: an assistant
+  video the chat plays inline (`video` part, re-signed on replay through `ref_id`). On WhatsApp it is sent as a document.
+
+## [0.40.0] — 2026-12-11
+
+### Added
+- `AgentConfig.chat_upload_document_extensions`: extra extensions an agent accepts as `document` in chat uploads
+  (e.g. `.zip`, `.eml`, `.odt`). Opt-in; default `None` keeps the built-in list.
+
+### Fixed
+- Chat uploads of `.doc` and `.ppt` (and their MIME types) are recognized as `document`. The web document picker
+  already offered them, but the upload was refused as an unrecognized type.
+
+## [0.39.0] — 2026-12-10
+
+### Added
+
+- `dooers.tools.connectors`: `ToolSet.export(name, arguments, format="csv"|"json", columns=None,
+  max_rows=None)` asks the connector service for every page of a read tool's listing at once, without
+  the 32 KB cut of a normal call, and returns the file (`content["export"]` with `data`, `rows`,
+  `columns`, `pages`, `complete`, `stopped_reason`, and `available_columns` when `columns` was given).
+  The agent keeps the file and shows the model only a summary. Approval and connect cards work as in a
+  normal call; write tools are refused by the service. `ToolSet.tool_spec(name)` returns a tool's list
+  item, also for tools not loaded yet.
+
+## [0.38.0] — 2026-12-10
+
+### Added
+
+- Video attachments, opt-in. An agent that lists `video` in `AgentConfig.allowed_content_types`
+  (e.g. `"text,audio,image,document,video"`) receives a `VideoPart` (`data`, `mime_type`, `filename`,
+  `size_bytes`, `duration`, `url`) in `incoming.content`. New wire parts `WireC2S_VideoPart` /
+  `WireS2C_VideoPart` (`type: "video"`).
+  - `POST /uploads` recognizes `video/*` (and `.mp4`, `.mov`… by extension) as the kind `video`.
+  - A video that a chat client sends as a `document` (clients without the video part) reaches an
+    opted-in agent as a `VideoPart`; the thread history keeps the `document` part the client sent.
+  - History, memory and LLM input show it as `[video: <filename>] <url>`: models do not get the bytes.
+  - WhatsApp inline media is unchanged (no video yet).
+
+### Unchanged for every other agent
+
+- Without `video` in the allowlist, nothing changes: a `video` part is still rejected at ingest, a video
+  sent as a document stays a `DocumentPart`, and an allowlisted upload of a video is refused (the message
+  now says «video» instead of "not recognized").
+- `allowed_content_types="video"` alone used to parse as "no allowlist"; it is now an allowlist of
+  `video` only. List every kind the agent takes.
+
+## [0.37.3] — 2026-12-07
+
+### Fixed
+
+- `dooers.tools.tasks`: when the core refuses the turn's proof of presence (the message's handshake
+  is too old for a long turn), the error says so (`code="PRESENCE_EXPIRED"`): retrying in the same
+  turn fails, the person has to send a new message. Before, the model read "invalid or expired
+  presence token" and told the person it was a temporary platform error. Core now accepts the chat
+  handshake for 10 minutes in this exchange (dooers-service-core#376), so this is rare.
+
+- `dooers.tools.sandbox`: a sandbox that expired at its TTL (or was deleted) raises the new
+  `SandboxGone` and its cached id is dropped, so the next `sandbox.open()` for the thread creates a new
+  one. Before, the process kept the dead id forever and every call failed with 409 "busy or
+  unavailable" until the agent restarted. Deleting a gone sandbox is a no-op.
+
+## [0.37.2] — 2026-12-06
+
+### Changed
+
+- Database connections (PostgreSQL and Dooers-managed AlloyDB) set `application_name=dooers-agents-server`,
+  so `pg_stat_activity` and Query Insights tell agent sessions apart from Dooers services that log in
+  with the same tenant login (e.g. managed RAG).
+
 ## [0.37.1] — 2026-12-03
 
 ### Fixed

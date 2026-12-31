@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 from dooers.agents.server.features.analytics.models import AnalyticsEventPayload
 from dooers.agents.server.features.memory.models import MemoryPreferences, MemoryRecord
 from dooers.agents.server.features.settings.models import SettingsField, SettingsFieldGroup
+from dooers.agents.server.features.skills.models import SkillRecord
 from dooers.agents.server.protocol.models import (
     ChatContext,
     Run,
@@ -368,6 +369,164 @@ class C2S_MemoryPrefsUpdate(BaseModel):
     payload: MemoryPrefsUpdatePayload
 
 
+class C2S_SkillList(BaseModel):
+    id: str
+    type: Literal["skill.list"] = "skill.list"
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class SkillCreatePayload(BaseModel):
+    """Either ``name`` + ``description`` + ``body``, or ``markdown`` (an uploaded ``.md`` skill file)."""
+
+    name: str | None = None
+    description: str | None = None
+    body: str | None = None
+    markdown: str | None = None
+    #: Uploaded file name, used as the name when the file has no front matter.
+    filename: str | None = None
+    scope: Literal["user", "workspace", "agent"] = "user"
+
+
+class C2S_SkillCreate(BaseModel):
+    id: str
+    type: Literal["skill.create"] = "skill.create"
+    payload: SkillCreatePayload
+
+
+class SkillUpdatePayload(BaseModel):
+    skill_id: str
+    name: str | None = None
+    description: str | None = None
+    body: str | None = None
+    enabled: bool | None = None
+    #: ``"workspace"`` shares a personal skill with the workspace members (explicit action).
+    scope: Literal["workspace", "agent"] | None = None
+    #: Secret names the skill's scripts use (each person still allows them one by one).
+    secrets: list[str] | None = None
+
+
+class C2S_SkillUpdate(BaseModel):
+    id: str
+    type: Literal["skill.update"] = "skill.update"
+    payload: SkillUpdatePayload
+
+
+class SkillDeletePayload(BaseModel):
+    skill_id: str
+
+
+class C2S_SkillDelete(BaseModel):
+    id: str
+    type: Literal["skill.delete"] = "skill.delete"
+    payload: SkillDeletePayload
+
+
+class SkillUploadChunkPayload(BaseModel):
+    """One piece (base64, up to 1 MB decoded) of a skill upload; then ``skill.import`` with the same id."""
+
+    upload_id: str
+    index: int
+    data: str
+
+
+class C2S_SkillUploadChunk(BaseModel):
+    id: str
+    type: Literal["skill.upload.chunk"] = "skill.upload.chunk"
+    payload: SkillUploadChunkPayload
+
+
+class SkillImportPayload(BaseModel):
+    """Add a skill from the chunks of ``upload_id``: a ``.zip`` of the skill folder or a ``SKILL.md``."""
+
+    upload_id: str
+    filename: str = ""
+    scope: Literal["user", "workspace", "agent"] = "user"
+
+
+class C2S_SkillImport(BaseModel):
+    id: str
+    type: Literal["skill.import"] = "skill.import"
+    payload: SkillImportPayload
+
+
+class SkillRefPayload(BaseModel):
+    skill_id: str
+    #: A version number (default: the active one).
+    version: int | None = None
+    #: ``skill.file``: path inside the skill folder (``SKILL.md``, ``scripts/run.py``...).
+    path: str | None = None
+    #: ``skill.restore``: the version to make current again.
+    number: int | None = None
+    #: ``skill.secret.grant`` / ``skill.secret.revoke``.
+    secret: str | None = None
+
+
+class C2S_SkillFiles(BaseModel):
+    id: str
+    type: Literal["skill.files"] = "skill.files"
+    payload: SkillRefPayload
+
+
+class C2S_SkillFile(BaseModel):
+    id: str
+    type: Literal["skill.file"] = "skill.file"
+    payload: SkillRefPayload
+
+
+class C2S_SkillExport(BaseModel):
+    id: str
+    type: Literal["skill.export"] = "skill.export"
+    payload: SkillRefPayload
+
+
+class C2S_SkillVersions(BaseModel):
+    id: str
+    type: Literal["skill.versions"] = "skill.versions"
+    payload: SkillRefPayload
+
+
+class C2S_SkillRestore(BaseModel):
+    id: str
+    type: Literal["skill.restore"] = "skill.restore"
+    payload: SkillRefPayload
+
+
+class C2S_SkillTrash(BaseModel):
+    id: str
+    type: Literal["skill.trash"] = "skill.trash"
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class C2S_SkillUntrash(BaseModel):
+    id: str
+    type: Literal["skill.untrash"] = "skill.untrash"
+    payload: SkillRefPayload
+
+
+class C2S_SkillPurge(BaseModel):
+    id: str
+    type: Literal["skill.purge"] = "skill.purge"
+    payload: SkillRefPayload
+
+
+class C2S_SkillSecrets(BaseModel):
+    id: str
+    type: Literal["skill.secrets"] = "skill.secrets"
+    payload: SkillRefPayload
+
+
+class C2S_SkillSecretGrant(BaseModel):
+    id: str
+    type: Literal["skill.secret.grant"] = "skill.secret.grant"
+    payload: SkillRefPayload
+
+
+class C2S_SkillSecretRevoke(BaseModel):
+    id: str
+    type: Literal["skill.secret.revoke"] = "skill.secret.revoke"
+    payload: SkillRefPayload
+
+
 class C2S_Ping(BaseModel):
     id: str
     type: Literal["ping"] = "ping"
@@ -402,6 +561,23 @@ ClientToServer = Annotated[
     | C2S_MemoryDelete
     | C2S_MemoryPrefsGet
     | C2S_MemoryPrefsUpdate
+    | C2S_SkillList
+    | C2S_SkillCreate
+    | C2S_SkillUpdate
+    | C2S_SkillDelete
+    | C2S_SkillUploadChunk
+    | C2S_SkillImport
+    | C2S_SkillFiles
+    | C2S_SkillFile
+    | C2S_SkillExport
+    | C2S_SkillVersions
+    | C2S_SkillRestore
+    | C2S_SkillTrash
+    | C2S_SkillUntrash
+    | C2S_SkillPurge
+    | C2S_SkillSecrets
+    | C2S_SkillSecretGrant
+    | C2S_SkillSecretRevoke
     | C2S_Ping,
     Field(discriminator="type"),
 ]
@@ -646,6 +822,71 @@ class S2C_MemoryPrefs(BaseModel):
     payload: MemoryPrefsPayload
 
 
+class SkillListResultPayload(BaseModel):
+    #: Skills added to this agent (personal + workspace, plus agent-wide ones for whoever configures
+    #: the agent). Skills built into the agent's image are never listed.
+    skills: list[SkillRecord]
+    #: False when the agent has no skills store (or the user is a guest).
+    available: bool = True
+    #: True when this user may edit/delete any ``workspace`` skill.
+    can_manage_workspace: bool = False
+    #: True when this user configures the agent: ``skills`` then include the agent-wide ones
+    #: (``scope="agent"``, followed for everyone) and they may add, edit and delete them.
+    can_manage_agent: bool = False
+    #: True when the conversation has a workspace (sharing is possible).
+    in_workspace: bool = False
+    #: Skills may hold files besides SKILL.md (the agent has file storage).
+    files_enabled: bool = False
+    #: Bucket space used by this agent's skill files (all versions, each file once) and its limit.
+    storage_used_bytes: int = 0
+    storage_limit_bytes: int = 0
+
+
+class S2C_SkillListResult(BaseModel):
+    id: str
+    type: Literal["skill.list.result"] = "skill.list.result"
+    payload: SkillListResultPayload
+
+
+class SkillUpsertPayload(BaseModel):
+    skill: SkillRecord
+
+
+class S2C_SkillUpsert(BaseModel):
+    id: str
+    type: Literal["skill.upsert"] = "skill.upsert"
+    payload: SkillUpsertPayload
+
+
+class SkillDeletedPayload(BaseModel):
+    skill_id: str
+
+
+class S2C_SkillDeleted(BaseModel):
+    id: str
+    type: Literal["skill.deleted"] = "skill.deleted"
+    payload: SkillDeletedPayload
+
+
+class SkillResultPayload(BaseModel):
+    """Answer to a skill request (``ack_id`` = the request's frame id), sent before its ``ack``.
+
+    ``skill.files`` → ``{skill_id, version, files}``; ``skill.file`` → ``{skill_id, path, mime, size, data}``
+    (base64); ``skill.versions`` → ``{skill_id, versions}``; ``skill.trash`` → ``{skills}``;
+    ``skill.secrets`` → ``{skill_id, declared, granted}``; ``skill.export`` → one frame per piece:
+    ``{filename, mime, size, index, total, data}`` (base64, concatenate in order).
+    """
+
+    ack_id: str
+    data: dict[str, Any] = Field(default_factory=dict)
+
+
+class S2C_SkillResult(BaseModel):
+    id: str
+    type: Literal["skill.result"] = "skill.result"
+    payload: SkillResultPayload
+
+
 class S2C_Pong(BaseModel):
     id: str
     type: Literal["pong"] = "pong"
@@ -673,5 +914,9 @@ ServerToClient = (
     | S2C_MemoryUpsert
     | S2C_MemoryDeleted
     | S2C_MemoryPrefs
+    | S2C_SkillListResult
+    | S2C_SkillUpsert
+    | S2C_SkillDeleted
+    | S2C_SkillResult
     | S2C_Pong
 )

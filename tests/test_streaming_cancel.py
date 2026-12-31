@@ -199,3 +199,27 @@ async def test_document_ref_id_is_persisted():
     result = await _run(_pipeline(persistence, []), _ctx(handler))
     part = persistence.messages(result.thread.id)[0].content[0]
     assert part.ref_id == "art_1" and part.size_bytes == 10
+
+
+async def test_video_send_is_a_video_part():
+    persistence = MemoryPersistence()
+
+    async def handler(incoming, send, memory, analytics, settings):
+        yield send.run_start()
+        yield send.video("https://x/v.mp4", "v.mp4", "video/mp4", ref_id="art_2", size_bytes=99, duration=4.5)
+        yield send.run_end()
+
+    result = await _run(_pipeline(persistence, []), _ctx(handler))
+    part = persistence.messages(result.thread.id)[0].content[0]
+    assert part.type == "video" and part.ref_id == "art_2" and part.size_bytes == 99 and part.duration == 4.5
+    assert part.filename == "v.mp4" and part.mime_type == "video/mp4"
+
+
+def test_video_goes_to_whatsapp_as_document():
+    from dooers.agents.server.handlers.send import AgentSend
+    from dooers.tools.whatsapp.events import body_for_event
+
+    event = AgentSend().video("https://x/v.mp4", "v.mp4", "video/mp4")
+    event.data["whatsapp"] = {"to_e164": "+5511999999999", "instance_id": "i1"}
+    body = body_for_event(event)
+    assert body and body["send_type"] == "document" and body["filename"] == "v.mp4" and body["url"] == "https://x/v.mp4"

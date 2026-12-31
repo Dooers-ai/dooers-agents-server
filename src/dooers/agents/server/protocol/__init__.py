@@ -58,6 +58,7 @@ from dooers.agents.server.protocol.models import (
     Thread,
     ThreadEvent,
     User,
+    VideoPart,
 )
 from dooers.agents.server.protocol.parser import parse_frame, serialize_frame
 
@@ -68,6 +69,7 @@ __all__ = [
     "TextPart",
     "ImagePart",
     "DocumentPart",
+    "VideoPart",
     "Thread",
     "ThreadEvent",
     "Run",

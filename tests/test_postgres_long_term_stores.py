@@ -103,3 +103,92 @@ async def test_memory_author_columns_and_sharing_sql(persistence):
     assert bruno.can_modify(seen[0], manager=False) is False
     assert ana.can_modify(seen[0], manager=False) is True
     assert bruno.can_modify(seen[0], manager=True) is True
+
+
+async def test_skill_store_sql(persistence):
+    from dooers.agents.server.features.skills import AgentSkills, PostgresSkillStore, SkillError
+
+    store = PostgresSkillStore(persistence)
+    await store.migrate()
+    await store.migrate()  # idempotent
+    try:
+        ana = AgentSkills(store, MemoryOwner("a1", "o1", "w1", "ana", "Ana"))
+        bob = AgentSkills(store, MemoryOwner("a1", "o1", "w1", "bob"))
+        skill, created = await ana.save("Atas", "atas de reunião", "1. Liste decisões\n2. Donos")
+        again, created_again = await ana.save("ATAS", "atas de reunião do time", "1. Decisões")
+        assert created and not created_again and again.id == skill.id and again.body == "1. Decisões"
+        assert await bob.list() == []
+        shared = await ana.share(skill.id)
+        assert shared is not None and shared.scope == "workspace" and shared.user_id == ""
+        assert [s.id for s in await bob.catalog()] == [skill.id]
+        await ana.update(skill.id, enabled=False)
+        assert await bob.catalog() == [] and await bob.load(skill.id) is None
+        await ana.update(skill.id, enabled=True, name="Atas de reunião")
+        loaded = await bob.load(skill.id)
+        assert loaded is not None and (await bob.get(skill.id)).use_count == 1
+        outra, _ = await ana.save("Outra", "x", "y")
+        await ana.save("Terceira", "x", "y")
+        with pytest.raises(SkillError):
+            await ana.update(outra.id, name="terceira")
+        assert await ana.delete(skill.id) is True and await bob.get(skill.id) is None
+        # Agent-wide: written by who configures the agent, followed by everyone (guests too), listed only to them.
+        creator = AgentSkills(store, MemoryOwner("a1", "o1", "w1", "cris"), configurator=True)
+        rule, _ = await creator.save("Tom de voz", "ao responder clientes", "Seja cordial.", scope="agent")
+        guest = AgentSkills(store, MemoryOwner("a1", "o1", "", "guest:x"))
+        assert [s.id for s in await guest.catalog()] == [rule.id] and await guest.load(rule.id) is not None
+        assert (await bob.catalog())[0].id == rule.id and rule.id not in {s.id for s in await bob.list()}
+        assert rule.id in {s.id for s in await creator.list()}
+        promoted = await creator.share((await creator.save("Rascunho", "x", "y"))[0].id, "agent")
+        assert promoted is not None and promoted.organization_id == "" and promoted.scope == "agent"
+    finally:
+        async with persistence._pool.acquire() as conn:
+            for table in ("skills", "skill_versions", "skill_secret_grants"):
+                await conn.execute(f"DROP TABLE IF EXISTS {persistence._prefix}{table}")
+
+
+async def test_skill_versions_files_trash_and_grants_sql(persistence):
+    import io
+    import zipfile
+    from datetime import UTC, datetime, timedelta
+
+    from dooers.agents.server.features.skills import (
+        AgentSkills,
+        InMemorySkillBlobStore,
+        PostgresSkillStore,
+        collect_skill_garbage,
+    )
+
+    store = PostgresSkillStore(persistence, blobs=InMemorySkillBlobStore())
+    await store.migrate()
+    try:
+        # A table from 0.44 (no version columns) gains them; its rows get a v1 when first read.
+        ana = AgentSkills(store, MemoryOwner("a1", "o1", "w1", "ana", "Ana"))
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("s/SKILL.md", "---\nname: pdf-forms\ndescription: d\nmetadata:\n  secrets: [GH_TOKEN]\n---\nRun x")
+            archive.writestr("s/scripts/x.py", "print(1)")
+        skill, created = await ana.import_file(buffer.getvalue(), filename="s.zip")
+        assert created and skill.file_count == 1 and skill.secrets == ["GH_TOKEN"] and skill.slug == "pdf-forms"
+        assert [f.path for f in await ana.files(skill.id)] == ["scripts/x.py"]
+        assert (await ana.read_file(skill.id, "scripts/x.py"))[0] == b"print(1)"
+        used, _ = await ana.usage()
+        assert used == len(b"print(1)")
+        v2 = await ana.update(skill.id, body="Run y")
+        assert v2.version == 2 and (await ana.usage())[0] == used
+        v3 = await ana.restore(skill.id, 1)
+        assert v3.version == 3 and v3.body == "Run x"
+        assert [v.number for v in await ana.versions(skill.id)] == [3, 2, 1]
+        assert await ana.grant_secret(skill.id, "GH_TOKEN") and await ana.granted_secrets(skill.id) == ["GH_TOKEN"]
+        await ana.revoke_secret(skill.id, "GH_TOKEN")
+        assert await ana.granted_secrets(skill.id) == []
+        assert await ana.delete(skill.id) and await ana.list() == []
+        assert [s.id for s in await ana.trash()] == [skill.id]
+        await ana.untrash(skill.id)
+        await ana.delete(skill.id)
+        purged, deleted = await collect_skill_garbage(store, now=datetime.now(UTC) + timedelta(days=31))
+        assert purged == 1 and deleted == 1 and await store.get(skill.id) is None
+        assert await store.list_versions(skill.id) == []
+    finally:
+        async with persistence._pool.acquire() as conn:
+            for table in ("skills", "skill_versions", "skill_secret_grants"):
+                await conn.execute(f"DROP TABLE IF EXISTS {persistence._prefix}{table}")

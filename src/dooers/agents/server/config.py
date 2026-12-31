@@ -88,13 +88,17 @@ class AgentConfig:
     settings_schema: "SettingsSchema | None" = None
     #: If normalized to a non-empty set, the pipeline rejects *after* persisting the user message: it skips the
     #: creator handler and streams ``run_start`` → assistant ``text`` (see ``content_policy_denial_message``) →
-    #: ``run_end`` failed. Unknown / video attachment kinds are still rejected in ``setup``.
+    #: ``run_end`` failed. Unknown kinds are still rejected in ``setup``; ``video`` is opt-in (list it to receive videos).
     #: ``None`` / empty parse → no allowlist here (creator may validate manually).
     #: Pass ``frozenset({...})``, list/tuple tokens, comma-separated string, or JSON-array string — ``normalize_allowed_content_types``.
     allowed_content_types: frozenset[str] | tuple[str, ...] | list[str] | str | None = None
     #: When ``allowed_content_types`` blocks a ``message`` event, assistant copy shown in the thread. Use
     #: ``{offenders}`` (present types in the payload) and ``{allowed}`` (configured allowlist). English default applies if omitted/blank.
     content_policy_denial_message: str | None = None
+    #: Extra file extensions accepted as ``document`` in chat uploads, on top of the defaults (PDF, Office incl.
+    #: .doc/.ppt/.xls, CSV/TSV, TXT, MD, JSON, HTML, XML). E.g. ``(".zip", ".eml", ".odt")`` for an agent that
+    #: can read them. List, tuple, set or comma-separated string; a leading dot is optional.
+    chat_upload_document_extensions: frozenset[str] | tuple[str, ...] | list[str] | str | None = None
     # If set, called after each successful settings field change (also per key after set_settings bulk replace).
     on_settings_updated: OnSettingsUpdated | None = None
     # If set, settings.seed WebSocket frames are accepted (e.g. core copies template on hire).
@@ -139,6 +143,8 @@ class AgentConfig:
 
     #: Long-term memory (``memory.long_term`` + ``memory.*`` frames). Needs a SQL backend.
     memory_enabled: bool = field(default_factory=lambda: _env_bool("AGENT_MEMORY_ENABLED", True))
+    #: Skills people add to this agent (``memory.skills`` + ``skill.*`` frames). Needs a SQL backend.
+    skills_enabled: bool = field(default_factory=lambda: _env_bool("AGENT_SKILLS_ENABLED", True))
     #: Turns of one WebSocket connection that may run at the same time. Turns of the SAME thread
     #: always run one after the other; different threads run in parallel up to this limit
     #: (``AGENT_MAX_PARALLEL_TURNS``). 1 restores the old one-turn-at-a-time behaviour.

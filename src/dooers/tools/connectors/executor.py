@@ -52,6 +52,10 @@ def _interrupted() -> dict[str, Any]:
     return {"status": "provider_error", "message": "A chamada foi interrompida antes de terminar."}
 
 
+#: Seconds the service may take to export a whole listing (it stops itself at 240 s).
+EXPORT_TIMEOUT = 280.0
+
+
 async def execute(
     name: str,
     arguments: dict,
@@ -62,6 +66,7 @@ async def execute(
     interaction_timeout: dict[str, float],
     emit_tool_events: bool,
     display_name: str | None = None,
+    export: dict | None = None,
 ) -> dict:
     """Run ``name`` and return the final ``/v1/tools/execute`` body (or ``{"status", "message"}`` on failure).
 
@@ -78,7 +83,7 @@ async def execute(
         if emit_tool_events:
             await _emit(_send.tool_call(name=name, args=args, display_name=display_name, id=call_id))
             call_shown = True
-        out = await _execute_with_interactions(name, args, call_id, on_behalf_of, interaction_timeout)
+        out = await _execute_with_interactions(name, args, call_id, on_behalf_of, interaction_timeout, export)
     except ConnectorError as exc:
         out = {"status": exc.status, "message": exc.message}
     except Exception:
@@ -104,8 +109,12 @@ async def _execute_with_interactions(
     call_id: str,
     on_behalf_of: str | None,
     interaction_timeout: dict[str, float],
+    export: dict | None = None,
 ) -> dict[str, Any]:
     transport = ConnectorTransport()
+    # An export walks every page of the listing on the service: it gets more time than one call.
+    extra: dict[str, Any] = {"export": export} if export is not None else {}
+    timeout = EXPORT_TIMEOUT if export is not None else 60.0
     timeouts = {**DEFAULT_INTERACTION_TIMEOUT, **interaction_timeout}
     deadlines: dict[str, float] = {}  # per kind, shared by every round of this call
     seen: set[str] = set()
@@ -113,8 +122,9 @@ async def _execute_with_interactions(
     while True:
         out = await transport.post(
             "/v1/tools/execute",
-            {"name": name, "arguments": args, "call_id": call_id, "interaction_id": interaction_id},
+            {"name": name, "arguments": args, "call_id": call_id, "interaction_id": interaction_id, **extra},
             on_behalf_of=on_behalf_of,
+            timeout=timeout,
         )
         if not isinstance(out, dict) or not isinstance(out.get("status"), str):
             raise ConnectorError("Resposta inválida do serviço de conectores", status="provider_error")
