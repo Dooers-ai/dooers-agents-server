@@ -33,6 +33,8 @@ class TurnContext:
     connectors_off: tuple[str, ...] = ()
     #: Connector slugs the person called with ``@`` in this message (``chat_context.connectors.use``).
     connectors_use: tuple[str, ...] = ()
+    # A task handshake identifies the assignee for Tasks, not a person present in chat.
+    interactive: bool = True
 
 
 _current_turn: ContextVar[TurnContext | None] = ContextVar("dooers_connectors_turn", default=None)

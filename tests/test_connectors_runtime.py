@@ -242,3 +242,27 @@ def test_import_order_has_no_cycle(order):
     code = "; ".join(f"import {mod}" for mod in order)
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
     assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.parametrize("kind", ["task", "schedule"])
+async def test_trigger_keeps_tasks_identity_without_connector_presence(pipeline_harness, monkeypatch, kind):
+    from dooers.tools.connectors import presence
+
+    calls = []
+
+    async def unexpected_exchange(*args):
+        calls.append(args)
+        return None
+
+    monkeypatch.setattr(presence, "_exchange", unexpected_exchange)
+    seen = []
+
+    async def handler(incoming, send, memory, analytics, settings):
+        turn = current_turn()
+        assert turn is not None
+        seen.append((turn.presence_token, await presence.connector_session(turn)))
+        yield send.text("done")
+
+    await pipeline_harness.run(handler, presence_token="task-identity", trigger={"type": kind})
+    assert seen == [("task-identity", None)]
+    assert not calls
