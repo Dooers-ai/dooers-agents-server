@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.45.1] — 2026-12-31
+
+### Fixed
+- Scheduled task runs no longer ask the core for a connector session with the task's identity token.
+  The core always refused it, which logged `presence exchange refused (401)` on every run. Tools
+  still run without presence in these runs, as before: connectors that need the person in the chat
+  stay blocked. Chat turns are unchanged.
+
 ## [0.45.0] — 2026-12-23
 
 ### Added
