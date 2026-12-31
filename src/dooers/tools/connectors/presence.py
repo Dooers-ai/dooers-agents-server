@@ -50,7 +50,7 @@ def _parse_expires_at(value: object) -> float | None:
 
 
 async def connector_session(turn: TurnContext) -> str | None:
-    if not turn.presence_token:
+    if not turn.interactive or not turn.presence_token:
         return None
     key = (turn.agent_id, hashlib.sha256(turn.presence_token.encode()).hexdigest())
     cached = _sessions.get(key)

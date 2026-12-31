@@ -515,6 +515,7 @@ class HandlerPipeline:
                 user_id=context.user.user_id or None,
                 channel=context.channel or "dooers-platform",
                 presence_token=context.presence_token,
+                interactive=context.trigger is None,
                 persistence=self._persistence,
                 emit=partial(self._emit, state=state),
                 **_chat_connectors(context.chat_context),
