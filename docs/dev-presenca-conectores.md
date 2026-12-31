@@ -12,6 +12,8 @@ O pipeline marca turnos com trigger como não interativos. Nesses turnos o SDK p
 
 219 testes passaram com `pytest -q tests/test_connectors*.py tests/test_tasks_tool.py tests/test_pipeline_execute.py`. Os novos casos cobrem task e schedule. O ambiente local precisou de socksio para inicializar o transporte HTTP de testes.
 
+A suíte completa também passou com 600 testes e 9 subtestes. Usei PostgreSQL local descartável, TEST_PG_HOST, TEST_PG_PORT e AGENT_TEST_POSTGRES_DSN apontando para ele. No processo de teste usei `OTEL_TRACES_SAMPLER=always_on uv run --frozen --extra dev --extra observability --with socksio python -m pytest -q`. Os testes de exportação esperam cada trace. A amostragem do sandbox suprimia traces e provocava falhas. A configuração dos serviços não mudou.
+
 1. Publicar uma versão de teste do SDK e atualizar o runtime que executa o agente em dev. Só o merge do SDK não atualiza agentes instalados.
 2. Comparar um chat e uma tarefa do mesmo usuário. Conferir a identidade em Tasks, ausência de troca de presença na tarefa e funcionamento da troca no chat.
 3. Validar uma ação permanente e uma que exige presença. Conferir os logs por turno. Se houver outro tipo de trigger interativo, revisar a classificação antes de promover.
