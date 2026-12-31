@@ -12,6 +12,7 @@ from dooers.agents.server.broadcast import (
     BroadcastManager,
     PipelineBroadcaster,
     make_memory_notifier,
+    make_skill_notifier,
 )
 from dooers.agents.server.config import AgentConfig
 from dooers.agents.server.database import SqlDatabase
@@ -25,6 +26,8 @@ from dooers.agents.server.features.memory.models import MemoryOwner, MemoryRecor
 from dooers.agents.server.features.memory.store import MemoryStore, PostgresMemoryStore
 from dooers.agents.server.features.settings.agent_settings import AgentSettings
 from dooers.agents.server.features.settings.broadcaster import SettingsBroadcaster
+from dooers.agents.server.features.skills.models import SkillRecord
+from dooers.agents.server.features.skills.store import PostgresSkillStore, SkillStore
 from dooers.agents.server.handlers.content_policy import normalize_allowed_content_types
 from dooers.agents.server.handlers.memory import AgentMemory
 from dooers.agents.server.handlers.pipeline import HandlerContext, HandlerPipeline
@@ -47,7 +50,7 @@ from dooers.agents.server.runs import RunRegistry
 from dooers.agents.server.settings import (
     ANALYTICS_BATCH_SIZE,
     ANALYTICS_FLUSH_INTERVAL,
-    ANALYTICS_WEBHOOK_URL,
+    ANALYTICS_WEBHOOK_PATH,
 )
 from dooers.agents.server.storage.chat_upload_file_policy import (
     PERSIST_CHAT_ATTACHMENTS_FIELD,
@@ -104,6 +107,18 @@ def _build_persistence(config: AgentConfig) -> Persistence:
     )
 
 
+def analytics_webhook_url(configured: str | None, core_url: str) -> str:
+    """The configured webhook, else the analytics path on the agent's Core.
+
+    Up to 0.41 the default was a fixed ``https://api.dooers.ai/api/webhooks/analytics``: no
+    ``/v2`` (Core answered 404) and always prod, even for runtimes deployed against dev.
+    """
+    explicit = (configured or "").strip()
+    if explicit:
+        return explicit
+    return f"{core_url.rstrip('/')}{ANALYTICS_WEBHOOK_PATH}"
+
+
 class AgentServer:
     def __init__(self, config: AgentConfig):
         self._config = config
@@ -133,6 +148,7 @@ class AgentServer:
         self._settings_broadcaster: SettingsBroadcaster | None = None
         self._auth_validator: AuthValidationClient | None = None
         self._guest_cleanup_task: asyncio.Task | None = None
+        self._skill_gc_task: asyncio.Task | None = None
 
         #: Executions in this process (``run.cancel`` from any socket finds them here).
         self._run_registry = RunRegistry()
@@ -140,6 +156,8 @@ class AgentServer:
         self._instance_id = f"agent-{uuid.uuid4().hex[:12]}"
         self._pipeline_broadcaster: PipelineBroadcaster | None = None
         self._memory_notify_impl = make_memory_notifier(self._registry)
+        self._skill_store: SkillStore | None = None
+        self._skill_notify_impl = make_skill_notifier(self._registry)
 
     async def _hydrate_thread_events_impl(
         self,
@@ -231,6 +249,7 @@ class AgentServer:
                 filename=filename,
                 mime_type=mime_type,
                 allowed_raw=getattr(cfg, "allowed_content_types", None),
+                extra_document_extensions=getattr(cfg, "chat_upload_document_extensions", None),
             )
 
         ref_id = await self.upload(data=data, filename=filename, mime_type=mime_type)
@@ -260,7 +279,8 @@ class AgentServer:
         if not chat_storage_service_ready(cfg):
             return out
         try:
-            uri, object_key = put_chat_artifact(
+            uri, object_key = await asyncio.to_thread(
+                put_chat_artifact,
                 cfg,
                 data=data,
                 content_type=mime_type,
@@ -310,15 +330,15 @@ class AgentServer:
             batch_size = self._config.analytics_batch_size or ANALYTICS_BATCH_SIZE
             flush_interval = self._config.analytics_flush_interval or ANALYTICS_FLUSH_INTERVAL
 
-            webhook_url = self._config.analytics_webhook_url or ANALYTICS_WEBHOOK_URL
+            analytics_core_url = (self._config.agent_core_base_url or "").strip().rstrip("/") or core_base_url()
             self._analytics_collector = AnalyticsCollector(
-                webhook_url=webhook_url,
+                webhook_url=analytics_webhook_url(self._config.analytics_webhook_url, analytics_core_url),
                 registry=self._registry,
                 subscriptions=self._analytics_subscriptions,
                 batch_size=batch_size,
                 flush_interval=flush_interval,
                 persistence=self._persistence,
-                core_base_url=(self._config.agent_core_base_url or "").strip() or core_base_url(),
+                core_base_url=analytics_core_url,
             )
             await self._analytics_collector.start()
 
@@ -438,6 +458,8 @@ class AgentServer:
             run_registry=self._run_registry,
             memory_store=self._memory_store,
             memory_notifier=self._notify_memory,
+            skill_store=self._skill_store,
+            skill_notifier=self._notify_skill,
             pipeline_broadcaster=self._pipeline_broadcaster,
         )
 
@@ -897,6 +919,8 @@ class AgentServer:
             run_registry=self._run_registry,
             memory_store=self._memory_store,
             memory_notifier=self._notify_memory,
+            skill_store=self._skill_store,
+            skill_notifier=self._notify_skill,
         )
 
     async def _init_long_term_features(self, persistence: Persistence) -> None:
@@ -912,16 +936,53 @@ class AgentServer:
                 self._memory_store = store
             except Exception:  # noqa: BLE001 — degrade, never block boot
                 logger.exception("[agents] long-term memory migration failed; feature disabled")
+        if self._config.skills_enabled:
+            from dooers.agents.server.features.skills.blobs import skill_blob_store_from_config
 
-    def use_stores(self, *, memory_store: MemoryStore | None = None) -> None:
-        """Override the long-term memory store (tests, custom backends). Call before serving traffic."""
+            skill_store = PostgresSkillStore(persistence, blobs=skill_blob_store_from_config(self._config))
+            try:
+                if self._config.database_auto_migrate:
+                    await skill_store.migrate()
+                self._skill_store = skill_store
+                self._skill_gc_task = asyncio.create_task(self._run_skill_gc_loop(), name="dooers-skill-gc")
+            except Exception:  # noqa: BLE001 — degrade, never block boot
+                logger.exception("[agents] skills migration failed; feature disabled")
+
+    async def _run_skill_gc_loop(self) -> None:
+        """Purge skills past their trash period and files no version uses (every 6 hours)."""
+        import random
+
+        from dooers.agents.server.features.skills.api import collect_skill_garbage
+
+        await asyncio.sleep(300 + random.uniform(0, 600))
+        while True:
+            store = self._skill_store
+            if store is not None:
+                try:
+                    purged, deleted = await collect_skill_garbage(store)
+                    if purged or deleted:
+                        logger.info("[agents] skills clean-up: %d skill(s) purged, %d file(s) deleted", purged, deleted)
+                except Exception:  # noqa: BLE001 — retried next round
+                    logger.exception("[agents] skills clean-up failed")
+            await asyncio.sleep(6 * 3600 + random.uniform(0, 900))
+
+    def use_stores(self, *, memory_store: MemoryStore | None = None, skill_store: SkillStore | None = None) -> None:
+        """Override the long-term memory / skill stores (tests, custom backends). Call before serving traffic."""
         if memory_store is not None:
             self._memory_store = memory_store
+        if skill_store is not None:
+            self._skill_store = skill_store
+
+    async def _notify_skill(self, action: str, record: SkillRecord | None, user_id: str | None) -> None:
+        await self._skill_notify_impl(action, record, user_id)
 
     async def _notify_memory(self, action: str, record: MemoryRecord | None, user_id: str | None) -> None:
         await self._memory_notify_impl(action, record, user_id)
 
     async def close(self) -> None:
+        if self._skill_gc_task:
+            self._skill_gc_task.cancel()
+            self._skill_gc_task = None
         if self._guest_cleanup_task:
             self._guest_cleanup_task.cancel()
             try:

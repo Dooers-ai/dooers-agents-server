@@ -17,6 +17,7 @@ from dooers.agents.server.broadcast import (
     PipelineBroadcaster,
     broadcast_thread_upsert,
     make_memory_notifier,
+    make_skill_notifier,
 )
 from dooers.agents.server.config import AgentConfig
 from dooers.agents.server.exceptions import HandlerError, UnsupportedContentTypeError
@@ -52,6 +53,23 @@ from dooers.agents.server.protocol.frames import (
     C2S_SettingsSeed,
     C2S_SettingsSubscribe,
     C2S_SettingsUnsubscribe,
+    C2S_SkillCreate,
+    C2S_SkillDelete,
+    C2S_SkillExport,
+    C2S_SkillFile,
+    C2S_SkillFiles,
+    C2S_SkillImport,
+    C2S_SkillList,
+    C2S_SkillPurge,
+    C2S_SkillRestore,
+    C2S_SkillSecretGrant,
+    C2S_SkillSecretRevoke,
+    C2S_SkillSecrets,
+    C2S_SkillTrash,
+    C2S_SkillUntrash,
+    C2S_SkillUpdate,
+    C2S_SkillUploadChunk,
+    C2S_SkillVersions,
     C2S_ThreadArtifactsList,
     C2S_ThreadDelete,
     C2S_ThreadList,
@@ -72,6 +90,8 @@ from dooers.agents.server.protocol.frames import (
     S2C_MemoryPrefs,
     S2C_Pong,
     S2C_SettingsPublicSchemaResult,
+    S2C_SkillListResult,
+    S2C_SkillResult,
     S2C_ThreadArtifactsListResult,
     S2C_ThreadDeleted,
     S2C_ThreadListResult,
@@ -80,6 +100,8 @@ from dooers.agents.server.protocol.frames import (
     S2C_ThreadUpsert,
     ServerToClient,
     SettingsPublicSchemaResultPayload,
+    SkillListResultPayload,
+    SkillResultPayload,
     ThreadArtifactsListResultPayload,
     ThreadDeletedPayload,
     ThreadListResultPayload,
@@ -109,6 +131,8 @@ if TYPE_CHECKING:
     from dooers.agents.server.features.memory.store import MemoryStore
     from dooers.agents.server.features.settings.broadcaster import SettingsBroadcaster
     from dooers.agents.server.features.settings.models import SettingsSchema
+    from dooers.agents.server.features.skills.api import SkillNotifier
+    from dooers.agents.server.features.skills.store import SkillStore
     from dooers.agents.server.runs import RunRegistry
     from dooers.agents.server.upload_store import UploadStore
 
@@ -181,11 +205,7 @@ def _can_edit_own_settings(user: User | None) -> bool:
 
 def _can_configure_runtime_settings(user: User | None, *, can_configure_settings: bool) -> bool:
     """Runtime settings require an authenticated dashboard session with agent configure access."""
-    return bool(
-        user
-        and user.connection_type == "dashboard"
-        and can_configure_settings
-    )
+    return bool(user and user.connection_type == "dashboard" and can_configure_settings)
 
 
 class Router:
@@ -214,12 +234,18 @@ class Router:
         run_registry: RunRegistry | None = None,
         memory_store: MemoryStore | None = None,
         memory_notifier: MemoryNotifier | None = None,
+        skill_store: SkillStore | None = None,
+        skill_notifier: SkillNotifier | None = None,
         pipeline_broadcaster: PipelineBroadcaster | None = None,
         background_turns: bool | None = None,
     ):
         self._run_registry = run_registry
         self._memory_store = memory_store
         self._memory_notifier = memory_notifier or make_memory_notifier(registry)
+        self._skill_store = skill_store
+        self._skill_notifier = skill_notifier or make_skill_notifier(registry)
+        #: Skill uploads in progress on this socket: upload_id -> pieces received so far.
+        self._skill_uploads: dict[str, bytearray] = {}
         self._pipeline_broadcaster = pipeline_broadcaster or PipelineBroadcaster(
             registry=registry,
             persistence=persistence,
@@ -287,6 +313,8 @@ class Router:
             run_registry=run_registry,
             memory_store=memory_store,
             memory_notifier=self._memory_notifier,
+            skill_store=skill_store,
+            skill_notifier=self._skill_notifier,
         )
 
     @property
@@ -413,6 +441,32 @@ class Router:
                 await self._handle_memory_prefs_get(ws, frame)
             case C2S_MemoryPrefsUpdate():
                 await self._handle_memory_prefs_update(ws, frame)
+            case C2S_SkillList():
+                await self._handle_skill_list(ws, frame)
+            case C2S_SkillCreate():
+                await self._handle_skill_create(ws, frame)
+            case C2S_SkillUpdate():
+                await self._handle_skill_update(ws, frame)
+            case C2S_SkillDelete():
+                await self._handle_skill_delete(ws, frame)
+            case C2S_SkillUploadChunk():
+                await self._handle_skill_upload_chunk(ws, frame)
+            case C2S_SkillImport():
+                await self._handle_skill_import(ws, frame)
+            case (
+                C2S_SkillFiles()
+                | C2S_SkillFile()
+                | C2S_SkillExport()
+                | C2S_SkillVersions()
+                | C2S_SkillRestore()
+                | C2S_SkillTrash()
+                | C2S_SkillUntrash()
+                | C2S_SkillPurge()
+                | C2S_SkillSecrets()
+                | C2S_SkillSecretGrant()
+                | C2S_SkillSecretRevoke()
+            ):
+                await self._handle_skill_request(ws, frame)
 
             case C2S_Ping():
                 await self._handle_ping(ws, frame)
@@ -501,9 +555,7 @@ class Router:
             return
         signalled = 0
         if self._run_registry is not None:
-            signalled = self._run_registry.cancel(
-                thread_id, run_id=frame.payload.run_id, reason="user_canceled", by=user.user_id or None
-            )
+            signalled = self._run_registry.cancel(thread_id, run_id=frame.payload.run_id, reason="user_canceled", by=user.user_id or None)
         if signalled == 0:
             signalled = await self._cancel_stale_runs(thread_id, frame.payload.run_id)
         if signalled == 0:
@@ -565,11 +617,7 @@ class Router:
         user = self._user or User(user_id="")
         if not self._workspace_id:
             return False
-        return (
-            user.system_role == "admin"
-            or user.organization_role in ("owner", "manager")
-            or user.workspace_role == "manager"
-        )
+        return user.system_role == "admin" or user.organization_role in ("owner", "manager") or user.workspace_role == "manager"
 
     async def _memory_guard(self, ws: WebSocketProtocol, frame_id: str):
         if not self._agent_id:
@@ -709,6 +757,320 @@ class Router:
         await self._send_ack(ws, frame.id)
         recipients = self._registry.connections_for_user(self._agent_id or "", api.owner.user_id) or [ws]
         await self._send_prefs(recipients, prefs, True)
+
+    # --- skills ----------------------------------------------------------------------------
+
+    def _skills_api(self):
+        from dooers.agents.server.features.skills.api import AgentSkills
+
+        return AgentSkills(
+            self._skill_store,
+            self._memory_owner(),
+            notifier=self._skill_notifier,
+            configurator=_can_configure_runtime_settings(self._user, can_configure_settings=self._can_configure_settings),
+        )
+
+    async def _skills_guard(self, ws: WebSocketProtocol, frame_id: str):
+        if not self._agent_id:
+            await self._send_ack(ws, frame_id, ok=False, error={"code": "NOT_CONNECTED", "message": "Must connect first"})
+            return None
+        api = self._skills_api()
+        if not api.available:
+            await self._send_ack(ws, frame_id, ok=False, error={"code": "SKILLS_UNAVAILABLE", "message": "Skills are not available"})
+            return None
+        return api
+
+    async def _handle_skill_list(self, ws: WebSocketProtocol, frame: C2S_SkillList) -> None:
+        api = self._skills_api()
+        available = bool(self._agent_id) and api.available
+        used, limit = await api.usage() if available else (0, 0)
+        await self._send(
+            ws,
+            S2C_SkillListResult(
+                id=_generate_id(),
+                payload=SkillListResultPayload(
+                    skills=await api.list() if available else [],
+                    available=available,
+                    can_manage_workspace=self._can_manage_workspace_memory(),
+                    can_manage_agent=available and api.configurator,
+                    in_workspace=bool(self._workspace_id),
+                    files_enabled=available and self._skill_store is not None and self._skill_store.blobs.available,
+                    storage_used_bytes=used,
+                    storage_limit_bytes=limit,
+                ),
+            ),
+        )
+
+    async def _handle_skill_create(self, ws: WebSocketProtocol, frame: C2S_SkillCreate) -> None:
+        from dooers.agents.server.features.skills.models import SkillError
+
+        api = await self._skills_guard(ws, frame.id)
+        if api is None:
+            return
+        payload = frame.payload
+        manager = self._can_manage_workspace_memory()
+        created_by = f"user:{api.owner.user_id}"
+        try:
+            if payload.markdown is not None:
+                stem = (payload.filename or "").rsplit("/", 1)[-1]
+                stem = stem[:-3] if stem.lower().endswith(".md") else stem
+                await api.import_markdown(payload.markdown, scope=payload.scope, fallback_name=stem, created_by=created_by, manager=manager)
+            else:
+                await api.save(
+                    payload.name or "",
+                    payload.description or "",
+                    payload.body or "",
+                    scope=payload.scope,
+                    created_by=created_by,
+                    manager=manager,
+                )
+        except SkillError as e:
+            await self._send_ack(ws, frame.id, ok=False, error={"code": "INVALID_PAYLOAD", "message": str(e)})
+            return
+        await self._send_ack(ws, frame.id)
+
+    async def _skill_target(self, ws: WebSocketProtocol, frame_id: str, skill_id: str):
+        api = await self._skills_guard(ws, frame_id)
+        if api is None:
+            return None, None
+        record = await api.get(skill_id)
+        if record is None:
+            await self._send_ack(ws, frame_id, ok=False, error={"code": "NOT_FOUND", "message": "Skill not found"})
+            return None, None
+        if not api.can_modify(record, manager=self._can_manage_workspace_memory()):
+            await self._send_ack(
+                ws,
+                frame_id,
+                ok=False,
+                error={
+                    "code": "FORBIDDEN",
+                    "message": "Only who configures the agent edits its skills"
+                    if record.scope == "agent"
+                    else "Only managers and its author edit a workspace skill",
+                },
+            )
+            return None, None
+        return api, record
+
+    async def _handle_skill_update(self, ws: WebSocketProtocol, frame: C2S_SkillUpdate) -> None:
+        from dooers.agents.server.features.skills.models import SkillError
+
+        api, record = await self._skill_target(ws, frame.id, frame.payload.skill_id)
+        if api is None or record is None:
+            return
+        try:
+            if frame.payload.scope in ("workspace", "agent") and record.scope == "user":
+                if await api.share(record.id, frame.payload.scope) is None:
+                    await self._send_ack(ws, frame.id, ok=False, error={"code": "FORBIDDEN", "message": "Nowhere to share with"})
+                    return
+            await api.update(
+                record.id,
+                name=frame.payload.name,
+                description=frame.payload.description,
+                body=frame.payload.body,
+                enabled=frame.payload.enabled,
+                secrets=frame.payload.secrets,
+            )
+        except SkillError as e:
+            await self._send_ack(ws, frame.id, ok=False, error={"code": "INVALID_PAYLOAD", "message": str(e)})
+            return
+        await self._send_ack(ws, frame.id)
+
+    async def _handle_skill_delete(self, ws: WebSocketProtocol, frame: C2S_SkillDelete) -> None:
+        api, record = await self._skill_target(ws, frame.id, frame.payload.skill_id)
+        if api is None or record is None:
+            return
+        await api.delete(record.id)
+        await self._send_ack(ws, frame.id)
+
+    _SKILL_CHUNK_BYTES = 1024 * 1024
+    _SKILL_EXPORT_PIECE = 512 * 1024
+
+    async def _skill_result(self, ws: WebSocketProtocol, ack_id: str, data: dict[str, Any]) -> None:
+        await self._send(ws, S2C_SkillResult(id=_generate_id(), payload=SkillResultPayload(ack_id=ack_id, data=data)))
+
+    async def _handle_skill_upload_chunk(self, ws: WebSocketProtocol, frame: C2S_SkillUploadChunk) -> None:
+        import base64
+        import binascii
+
+        from dooers.agents.server.features.skills.models import SKILL_MAX_BUNDLE_BYTES
+
+        if await self._skills_guard(ws, frame.id) is None:
+            return
+        payload = frame.payload
+        try:
+            piece = base64.b64decode(payload.data, validate=True)
+        except (binascii.Error, ValueError):
+            await self._send_ack(ws, frame.id, ok=False, error={"code": "INVALID_PAYLOAD", "message": "piece is not base64"})
+            return
+        if len(piece) > self._SKILL_CHUNK_BYTES:
+            await self._send_ack(ws, frame.id, ok=False, error={"code": "INVALID_PAYLOAD", "message": "piece larger than 1 MB"})
+            return
+        if payload.index == 0:
+            if len(self._skill_uploads) >= 3 and payload.upload_id not in self._skill_uploads:
+                self._skill_uploads.pop(next(iter(self._skill_uploads)))
+            self._skill_uploads[payload.upload_id] = bytearray()
+        buffer = self._skill_uploads.get(payload.upload_id)
+        if buffer is None:
+            await self._send_ack(ws, frame.id, ok=False, error={"code": "NOT_FOUND", "message": "upload not started"})
+            return
+        if len(buffer) + len(piece) > SKILL_MAX_BUNDLE_BYTES:
+            self._skill_uploads.pop(payload.upload_id, None)
+            await self._send_ack(ws, frame.id, ok=False, error={"code": "INVALID_PAYLOAD", "message": "the file is larger than 30 MB"})
+            return
+        buffer.extend(piece)
+        await self._send_ack(ws, frame.id)
+
+    async def _handle_skill_import(self, ws: WebSocketProtocol, frame: C2S_SkillImport) -> None:
+        from dooers.agents.server.features.skills.models import SkillError
+
+        api = await self._skills_guard(ws, frame.id)
+        if api is None:
+            return
+        data = self._skill_uploads.pop(frame.payload.upload_id, None)
+        if data is None:
+            await self._send_ack(ws, frame.id, ok=False, error={"code": "NOT_FOUND", "message": "upload not found"})
+            return
+        try:
+            record, created = await api.import_file(
+                bytes(data),
+                filename=frame.payload.filename,
+                scope=frame.payload.scope,
+                created_by=f"user:{api.owner.user_id}",
+                manager=self._can_manage_workspace_memory(),
+            )
+        except SkillError as e:
+            await self._send_ack(ws, frame.id, ok=False, error={"code": "INVALID_PAYLOAD", "message": str(e)})
+            return
+        await self._skill_result(ws, frame.id, {"skill": record.model_dump(mode="json"), "created": created})
+        await self._send_ack(ws, frame.id)
+
+    async def _handle_skill_request(self, ws: WebSocketProtocol, frame: Any) -> None:
+        """Reads and actions on one skill: files, versions, export, trash, secret permissions."""
+        import base64
+
+        from dooers.agents.server.features.skills.models import SkillError
+
+        api = await self._skills_guard(ws, frame.id)
+        if api is None:
+            return
+        ref = frame.payload
+        kind = frame.type
+        manager = self._can_manage_workspace_memory()
+
+        def fail(code: str, message: str):
+            return self._send_ack(ws, frame.id, ok=False, error={"code": code, "message": message})
+
+        try:
+            if kind == "skill.trash":
+                skills = await api.trash()
+                await self._skill_result(ws, frame.id, {"skills": [r.model_dump(mode="json") for r in skills]})
+            elif kind in ("skill.secrets", "skill.secret.grant", "skill.secret.revoke"):
+                # Any person who follows the skill manages their own permissions for it.
+                record = await api.load(ref.skill_id, count_use=False) or await api.get(ref.skill_id)
+                if record is None:
+                    return await fail("NOT_FOUND", "Skill not found")
+                if kind == "skill.secret.grant" and not await api.grant_secret(record.id, ref.secret or ""):
+                    return await fail("INVALID_PAYLOAD", "this skill does not use that secret")
+                if kind == "skill.secret.revoke":
+                    await api.revoke_secret(record.id, ref.secret or "")
+                await self._skill_result(
+                    ws,
+                    frame.id,
+                    {"skill_id": record.id, "declared": record.secrets, "granted": await api.granted_secrets(record.id)},
+                )
+            elif kind in ("skill.untrash", "skill.purge"):
+                record = await api.get(ref.skill_id, include_trash=True)
+                if record is None or record.deleted_at is None:
+                    return await fail("NOT_FOUND", "Skill not in the trash")
+                if not api.can_modify(record, manager=manager):
+                    return await fail("FORBIDDEN", "You cannot change this skill")
+                if kind == "skill.untrash":
+                    await api.untrash(record.id)
+                else:
+                    await api.purge(record.id)
+            else:
+                record = await api.get(ref.skill_id)
+                if record is None:
+                    return await fail("NOT_FOUND", "Skill not found")
+                if kind == "skill.files":
+                    files = await api.files(record.id, version=ref.version) or []
+                    await self._skill_result(
+                        ws,
+                        frame.id,
+                        {
+                            "skill_id": record.id,
+                            "version": ref.version or record.version,
+                            "files": [f.model_dump() for f in files],
+                        },
+                    )
+                elif kind == "skill.file":
+                    found = await api.read_file(record.id, ref.path or "", version=ref.version)
+                    if found is None:
+                        return await fail("NOT_FOUND", "File not found")
+                    content, mime = found
+                    if len(content) > 5 * 1024 * 1024:
+                        return await fail("TOO_LARGE", "File too large to preview; download the skill instead")
+                    await self._skill_result(
+                        ws,
+                        frame.id,
+                        {
+                            "skill_id": record.id,
+                            "path": ref.path,
+                            "mime": mime,
+                            "size": len(content),
+                            "data": base64.b64encode(content).decode(),
+                        },
+                    )
+                elif kind == "skill.versions":
+                    versions = await api.versions(record.id)
+                    await self._skill_result(
+                        ws,
+                        frame.id,
+                        {
+                            "skill_id": record.id,
+                            "active": record.version,
+                            "versions": [
+                                {
+                                    "number": v.number,
+                                    "created_at": v.created_at.isoformat(),
+                                    "created_by": v.created_by,
+                                    "author_name": v.author_name,
+                                    "note": v.note,
+                                    "file_count": len(v.files),
+                                    "total_bytes": v.total_bytes,
+                                }
+                                for v in versions
+                            ],
+                        },
+                    )
+                elif kind == "skill.export":
+                    exported = await api.export_file(record.id, version=ref.version)
+                    if exported is None:
+                        return await fail("NOT_FOUND", "Version not found")
+                    filename, content, mime = exported
+                    size = self._SKILL_EXPORT_PIECE
+                    total = max(1, -(-len(content) // size))
+                    for index in range(total):
+                        await self._skill_result(
+                            ws,
+                            frame.id,
+                            {
+                                "filename": filename,
+                                "mime": mime,
+                                "size": len(content),
+                                "index": index,
+                                "total": total,
+                                "data": base64.b64encode(content[index * size : (index + 1) * size]).decode(),
+                            },
+                        )
+                elif kind == "skill.restore":
+                    if not api.can_modify(record, manager=manager):
+                        return await fail("FORBIDDEN", "You cannot change this skill")
+                    await api.restore(record.id, int(ref.number or 0))
+        except SkillError as e:
+            return await fail("INVALID_PAYLOAD", str(e))
+        await self._send_ack(ws, frame.id)
 
     async def cleanup(self) -> None:
         self._stop_turn_worker()
@@ -917,9 +1279,7 @@ class Router:
         if has_more:
             threads = threads[:page_size]
 
-        threads = [
-            attach_thread_access(t, user, connection_workspace_id=self._workspace_id) for t in threads
-        ]
+        threads = [attach_thread_access(t, user, connection_workspace_id=self._workspace_id) for t in threads]
 
         if cursor:
             total_count = 0
@@ -1067,12 +1427,8 @@ class Router:
         # depending on threadSupervision mode (strict / operational / open).
         if not user_is_thread_participant(user, thread):
             settings_values = await self._persistence.get_settings(self._agent_id)
-            mode = thread_supervision_mode_from_settings(
-                settings_values if isinstance(settings_values, dict) else None
-            )
-            needs_reason = thread_supervision_requires_reason(
-                mode, workspace_id=thread.workspace_id or ""
-            )
+            mode = thread_supervision_mode_from_settings(settings_values if isinstance(settings_values, dict) else None)
+            needs_reason = thread_supervision_requires_reason(mode, workspace_id=thread.workspace_id or "")
             if needs_reason:
                 has_grant = self._view_grants.has_valid_grant(user.user_id, thread_id)
                 reason = (frame.payload.access_reason or "").strip()
@@ -1548,6 +1904,7 @@ class Router:
         await self._send_ack(ws, frame.id)
 
         from dooers.agents.server.observability.otel import start_tracker
+
         tracker = start_tracker(
             thread_id=result.thread.id,
             event_id=result.user_event.id,
@@ -2035,9 +2392,7 @@ class Router:
             assert self._user is not None
             await self._persistence.update_setting(user_settings_key(self._agent_id, self._user.user_id), field_id, value)
             if self._settings_broadcaster:
-                await self._settings_broadcaster.send_patch_to_ws(
-                    ws, agent_id=self._agent_id, field_id=field_id, value=value
-                )
+                await self._settings_broadcaster.send_patch_to_ws(ws, agent_id=self._agent_id, field_id=field_id, value=value)
             await self._send_ack(ws, frame.id)
             return
 
@@ -2200,9 +2555,7 @@ class Router:
         # (same credential verifyWorkerRuntimeCredential checks). Rotation uses next_seed_secret.
         from dooers.agents.server.observability.service_token import RUNTIME_API_KEY_SECRET_NAME
 
-        await self._persistence.merge_service_secrets(
-            worker_id, {RUNTIME_API_KEY_SECRET_NAME: to_store}
-        )
+        await self._persistence.merge_service_secrets(worker_id, {RUNTIME_API_KEY_SECRET_NAME: to_store})
 
         await self._send_ack(ws, frame.id)
         logger.info("[agents] settings.seed completed (ack ok) worker_id=%s", worker_id)

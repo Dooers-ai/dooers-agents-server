@@ -16,12 +16,17 @@ from dooers.agents.server.exceptions import HandlerError, UnsupportedContentType
 from dooers.agents.server.features.analytics.agent_analytics import AgentAnalytics
 from dooers.agents.server.features.analytics.models import AnalyticsEvent
 from dooers.agents.server.features.settings.agent_settings import AgentSettings
-from dooers.agents.server.handlers.content_policy import format_allowed_content_policy_denial
+from dooers.agents.server.handlers.content_policy import (
+    accepts_video,
+    format_allowed_content_policy_denial,
+    is_video_mime,
+)
 from dooers.agents.server.handlers.context import AgentContext
 from dooers.agents.server.handlers.incoming import AgentIncoming
 from dooers.agents.server.handlers.memory import AgentMemory
 from dooers.agents.server.handlers.send import AgentEvent, AgentSend
 from dooers.agents.server.persistence.base import Persistence
+from dooers.agents.server.protocol.carousel import CarouselEventData
 from dooers.agents.server.protocol.models import (
     AudioPart,
     ChatContext,
@@ -34,6 +39,7 @@ from dooers.agents.server.protocol.models import (
     Thread,
     ThreadEvent,
     User,
+    VideoPart,
     WireC2S_ContentPart,
     WireS2C_AudioPart,
     WireS2C_ChartEventData,
@@ -48,6 +54,7 @@ from dooers.agents.server.protocol.models import (
     WireS2C_FormTextElement,
     WireS2C_ImagePart,
     WireS2C_TextPart,
+    WireS2C_VideoPart,
     WorkspaceQueueCatalog,
     deserialize_s2c_part,
 )
@@ -72,6 +79,8 @@ if TYPE_CHECKING:
     from dooers.agents.server.features.memory.store import MemoryStore
     from dooers.agents.server.features.settings.broadcaster import SettingsBroadcaster
     from dooers.agents.server.features.settings.models import SettingsSchema
+    from dooers.agents.server.features.skills.api import SkillNotifier
+    from dooers.agents.server.features.skills.store import SkillStore
     from dooers.agents.server.runs import ActiveRun, RunRegistry
     from dooers.agents.server.upload_store import UploadStore
 
@@ -240,10 +249,14 @@ class HandlerPipeline:
         run_registry: RunRegistry | None = None,
         memory_store: MemoryStore | None = None,
         memory_notifier: MemoryNotifier | None = None,
+        skill_store: SkillStore | None = None,
+        skill_notifier: SkillNotifier | None = None,
     ):
         self._run_registry = run_registry
         self._memory_store = memory_store
         self._memory_notifier = memory_notifier
+        self._skill_store = skill_store
+        self._skill_notifier = skill_notifier
         self._persistence = persistence
         self._broadcast_callback = broadcast_callback
         self._analytics_collector = analytics_collector
@@ -948,6 +961,50 @@ class HandlerPipeline:
                 workspace_id=context.workspace_id,
             )
 
+        elif event.send_type == "video":
+            event_id = _generate_id()
+            thread_event = ThreadEvent(
+                id=event_id,
+                thread_id=thread_id,
+                run_id=current_run_id,
+                type="message",
+                actor="assistant",
+                author=event.data.get("author") or self._assistant_name,
+                content=[
+                    WireS2C_VideoPart(
+                        url=event.data["url"],
+                        filename=event.data["filename"],
+                        mime_type=event.data["mime_type"],
+                        size_bytes=event.data.get("size_bytes"),
+                        duration=event.data.get("duration"),
+                        ref_id=event.data.get("ref_id"),
+                    )
+                ],
+                data=self._assistant_delivery_data(context),
+                created_at=event_now,
+            )
+            await self._persistence.create_event(thread_event)
+            await self._dispatch_whatsapp_outbound(event, context, thread_event)
+            await self._broadcast(
+                context.agent_id,
+                {
+                    "type": "event.append",
+                    "thread_id": thread_id,
+                    "events": [thread_event],
+                },
+            )
+            await self._track_event(
+                context.agent_id,
+                AnalyticsEvent.MESSAGE_S2C.value,
+                thread_id=thread_id,
+                user_id=context.user.user_id,
+                run_id=current_run_id,
+                event_id=event_id,
+                data={"type": "video"},
+                organization_id=context.organization_id,
+                workspace_id=context.workspace_id,
+            )
+
         elif event.send_type == "contact":
             event_id = _generate_id()
             thread_event = ThreadEvent(
@@ -1093,18 +1150,23 @@ class HandlerPipeline:
                 workspace_id=context.workspace_id,
             )
 
-        elif event.send_type == "chart":
+        elif event.send_type in ("chart", "carousel"):
             event_id = _generate_id()
-            chart_payload = WireS2C_ChartEventData(**event.data).model_dump(exclude_unset=True)
+            if event.send_type == "carousel":
+                payload = CarouselEventData.model_validate(event.data).model_dump(exclude_none=True)
+                metrics = {"type": "carousel", "count": len(payload["items"])}
+            else:
+                payload = WireS2C_ChartEventData(**event.data).model_dump(exclude_unset=True)
+                metrics = {"type": "chart", "chart_type": payload.get("chart_type")}
             thread_event = ThreadEvent(
                 id=event_id,
                 thread_id=thread_id,
                 run_id=current_run_id,
-                type="chart",
+                type=event.send_type,
                 actor="assistant",
                 author=event.data.get("author") or self._assistant_name,
                 content=None,
-                data=chart_payload,
+                data=payload,
                 created_at=event_now,
             )
             await self._persistence.create_event(thread_event)
@@ -1123,7 +1185,7 @@ class HandlerPipeline:
                 user_id=context.user.user_id,
                 run_id=current_run_id,
                 event_id=event_id,
-                data={"type": "chart", "chart_type": chart_payload.get("chart_type")},
+                data=metrics,
                 organization_id=context.organization_id,
                 workspace_id=context.workspace_id,
             )
@@ -1428,7 +1490,10 @@ class HandlerPipeline:
             thread_id=thread_id,
             event_id=event_id,
         )
-        return AgentMemory(thread_id=thread_id, persistence=self._persistence, long_term=long_term)
+        from dooers.agents.server.features.skills.api import AgentSkills
+
+        skills = AgentSkills(self._skill_store, owner, notifier=self._skill_notifier, thread_id=thread_id)
+        return AgentMemory(thread_id=thread_id, persistence=self._persistence, long_term=long_term, skills=skills)
 
     # --- streaming ----------------------------------------------------------------------
 
@@ -1959,7 +2024,8 @@ class HandlerPipeline:
 
             part_type = data.get("type")
 
-            if part_type == "video":
+            video_ok = accepts_video(self._allowed_content_types)
+            if part_type == "video" and not video_ok:
                 raise UnsupportedContentTypeError(
                     "Video attachments are not supported yet. Send text, audio, images, or documents.",
                 )
@@ -1968,7 +2034,7 @@ class HandlerPipeline:
                 handler_parts.append(TextPart(text=data["text"]))
                 storage_parts.append(WireS2C_TextPart(text=data["text"]))
 
-            elif part_type in ("audio", "image", "document") and data.get("ref_id"):
+            elif part_type in ("audio", "image", "document", "video") and data.get("ref_id"):
                 # WebSocket path — upload store first, then durable blob (replica / TTL)
                 ref_id = data["ref_id"]
                 entry = await self._resolve_upload_entry_for_ref(
@@ -2023,6 +2089,33 @@ class HandlerPipeline:
                             ref_id=ref_id,
                         )
                     )
+                elif part_type == "video" or (video_ok and is_video_mime(entry.mime_type)):
+                    # A video, or a video the chat sent as a document (clients older than the video
+                    # part): the handler gets a VideoPart; history keeps the type the client sent.
+                    wire_url = data.get("url")
+                    url_str = wire_url.strip() if isinstance(wire_url, str) else None
+                    if url_str == "":
+                        url_str = None
+                    handler_parts.append(
+                        VideoPart(
+                            data=entry.data,
+                            mime_type=entry.mime_type,
+                            filename=entry.filename,
+                            size_bytes=entry.size_bytes,
+                            duration=data.get("duration"),
+                            url=url_str,
+                        )
+                    )
+                    storage_cls = WireS2C_VideoPart if part_type == "video" else WireS2C_DocumentPart
+                    storage_parts.append(
+                        storage_cls(
+                            mime_type=entry.mime_type,
+                            filename=entry.filename,
+                            size_bytes=entry.size_bytes,
+                            url=url_str,
+                            ref_id=ref_id,
+                        )
+                    )
                 elif part_type == "document":
                     wire_url = data.get("url")
                     url_str = wire_url.strip() if isinstance(wire_url, str) else None
@@ -2047,7 +2140,7 @@ class HandlerPipeline:
                         )
                     )
 
-            elif part_type in ("audio", "image", "document") and not data.get("ref_id") and data.get("url"):
+            elif part_type in ("audio", "image", "document", "video") and not data.get("ref_id") and data.get("url"):
                 durl = data["url"]
                 url_str = durl.strip() if isinstance(durl, str) else None
                 if not url_str:
@@ -2083,6 +2176,26 @@ class HandlerPipeline:
                         WireS2C_ImagePart(
                             mime_type=data.get("mime_type"),
                             filename=data.get("filename"),
+                            url=url_str,
+                        )
+                    )
+                elif part_type == "video" or (video_ok and is_video_mime(data.get("mime_type"))):
+                    handler_parts.append(
+                        VideoPart(
+                            data=b"",
+                            mime_type=data.get("mime_type") or "video/*",
+                            filename=data.get("filename"),
+                            size_bytes=data.get("size_bytes"),
+                            duration=data.get("duration"),
+                            url=url_str,
+                        )
+                    )
+                    storage_cls = WireS2C_VideoPart if part_type == "video" else WireS2C_DocumentPart
+                    storage_parts.append(
+                        storage_cls(
+                            mime_type=data.get("mime_type"),
+                            filename=data.get("filename") or ("file" if part_type != "video" else None),
+                            size_bytes=data.get("size_bytes"),
                             url=url_str,
                         )
                     )
@@ -2265,6 +2378,7 @@ class HandlerPipeline:
                 filename=filename,
                 mime_type=mime,
                 allowed_raw=getattr(cfg, "allowed_content_types", None),
+                extra_document_extensions=getattr(cfg, "chat_upload_document_extensions", None),
             )
         except ValueError:
             logger.info(

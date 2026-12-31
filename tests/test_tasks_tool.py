@@ -102,6 +102,24 @@ async def test_scheduling_needs_a_person_and_the_service(service, monkeypatch):
         await tasks.list()  # outside a turn
 
 
+async def test_an_expired_presence_says_to_ask_for_a_new_message(monkeypatch, service):
+    real = httpx._client.AsyncClient  # the fixture already replaced httpx.AsyncClient
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        error = {"type": "INTERFACE_ERROR", "message": "invalid or expired presence token", "code": "UNAUTHORIZED"}
+        return httpx.Response(401, json={"success": False, "error": error})
+
+    monkeypatch.setattr(tasks.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(refuse), **kw))
+    token = _turn()
+    try:
+        with pytest.raises(tasks.TasksError) as err:
+            await tasks.schedule(title="Água", instruction="x", due_at="2026-11-19T12:00:00Z")
+    finally:
+        reset_turn(token)
+    assert err.value.code == tasks.PRESENCE_EXPIRED and err.value.status == 401
+    assert "send a short message" in str(err.value) and "not a platform outage" in str(err.value)
+
+
 def _server(monkeypatch, *, purpose: str = "task") -> AgentServer:
     server = AgentServer(AgentConfig(database_type="postgres", analytics_enabled=False))
     server._persistence = MemoryPersistence()  # type: ignore[assignment]

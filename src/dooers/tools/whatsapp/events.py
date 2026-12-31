@@ -25,7 +25,8 @@ def body_for_event(event: AgentEvent) -> dict[str, Any] | None:
     elif st == "image":
         payload["url"] = d.get("url")
         payload["mime_type"] = d.get("mime_type")
-    elif st == "document":
+    elif st in ("document", "video"):
+        payload["send_type"] = "document"
         payload["url"] = d.get("url")
         payload["filename"] = d.get("filename")
         payload["mime_type"] = d.get("mime_type")
