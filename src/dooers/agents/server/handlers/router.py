@@ -23,6 +23,7 @@ from dooers.agents.server.config import AgentConfig
 from dooers.agents.server.exceptions import HandlerError, UnsupportedContentTypeError
 from dooers.agents.server.features.settings.models import (
     SettingsFieldVisibility,
+    SettingsSchema,
     is_personal_user,
     merge_user_values,
     normalize_setting_value,
@@ -130,7 +131,6 @@ if TYPE_CHECKING:
     from dooers.agents.server.features.memory.api import MemoryNotifier
     from dooers.agents.server.features.memory.store import MemoryStore
     from dooers.agents.server.features.settings.broadcaster import SettingsBroadcaster
-    from dooers.agents.server.features.settings.models import SettingsSchema
     from dooers.agents.server.features.skills.api import SkillNotifier
     from dooers.agents.server.features.skills.store import SkillStore
     from dooers.agents.server.runs import RunRegistry
@@ -2421,7 +2421,16 @@ class Router:
                 error={"code": "NOT_CONFIGURED", "message": "No settings schema configured"},
             )
             return
-        public = self._settings_schema.to_public_http_dict()
+        schema = self._settings_schema
+        # Use only the authenticated connection's installation. Public fields contain
+        # defaults and options, never an automatic dump of saved settings.
+        if type(schema).for_instance is not SettingsSchema.for_instance:
+            if not self._agent_id:
+                await self._send_ack(ws, frame.id, ok=False, error={"code": "NOT_CONNECTED", "message": "Must connect first"})
+                return
+            values = await self._persistence.get_settings(self._agent_id)
+            schema = schema.model_copy(deep=True).for_instance(values or {})
+        public = schema.to_public_http_dict()
         logger.info(
             "[agents] settings.public_schema id=%s fields=%s",
             frame.id,

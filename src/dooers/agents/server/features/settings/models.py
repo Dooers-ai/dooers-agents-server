@@ -185,6 +185,10 @@ class SettingsSchema(BaseModel):
         """Deprecated: use get_fields_for_audience('user'). Kept for backward compatibility."""
         return self.get_fields_for_audience("user")
 
+    def for_instance(self, values: dict[str, Any]) -> "SettingsSchema":
+        """Override to project instance-specific options on a copy. Never expose stored values wholesale."""
+        return self
+
     def to_public_http_dict(self, *, include_internal: bool = False) -> dict[str, Any]:
 
         def field_ok(f: SettingsField) -> bool:
